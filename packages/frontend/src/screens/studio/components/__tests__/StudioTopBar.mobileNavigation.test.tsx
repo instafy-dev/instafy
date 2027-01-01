@@ -87,6 +87,22 @@ describe("StudioTopBar mobile navigation integration", () => {
     expect(query("mobile-chat-switcher")).toBeNull();
   });
 
+  it("offers Recent chats in More only when the title cannot open the picker", async () => {
+    const onOpenRecent = vi.fn();
+    props.mobileNavigation!.onOpenRecent = onOpenRecent;
+    mocks.tabs.mockReturnValue({ ...mocks.tabs(), conversationWorkspace: true });
+    await render();
+    await click("mobile-header-more");
+    expect(query("mobile-header-recent")).toBeNull();
+    await click("mobile-header-more");
+    props.mobilePageHeader = { title: "Files", actions: null };
+    await render();
+    await click("mobile-header-more");
+    await click("mobile-header-recent");
+    expect(onOpenRecent).toHaveBeenCalledOnce();
+    expect(query("mobile-header-more")?.getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("waits for the saved chat title and skips a stale New chat tab label", async () => {
     mocks.tabs.mockReturnValue({ ...mocks.tabs(), conversationWorkspace: true,
       tabs: [{ id: "tab-a", kind: "conversation", conversationId: "chat-a", title: "New chat" }] });

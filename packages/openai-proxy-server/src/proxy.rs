@@ -269,6 +269,46 @@ impl FromRequestParts<ProxyState> for AuthenticatedProxyClaims {
                 "Support requires Responses"
             )));
         }
+        // Authenticate the project from the grant, never from request data.
+        // This runs before every platform request, even with cached or
+        // locally configured provider credentials. Personal turns skip it.
+        // Each route keeps its existing rejection for an invalid lane.
+        if let Some(ref verified) = claims
+            && matches!(
+                classify_upstream_lane(Some(verified)),
+                Ok(UpstreamLane::Platform)
+            )
+        {
+            let project_id = Uuid::parse_str(&verified.project_id)
+                .map_err(|_| AppError::unauthorized(anyhow!("invalid space for managed AI")))?;
+            match state
+                .require_controller()?
+                .space_allows_managed_ai(project_id)
+                .await
+            {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Err(AppError {
+                        status: StatusCode::FORBIDDEN,
+                        ..AppError::bad_request_with_code(
+                            "managed_ai_disabled_for_space",
+                            anyhow!(
+                                "Instafy AI is off for this space. Choose a personal AI connection to continue."
+                            ),
+                        )
+                    });
+                }
+                Err(_) => {
+                    return Err(AppError {
+                        status: StatusCode::FAILED_DEPENDENCY,
+                        ..AppError::bad_request_with_code(
+                            "managed_ai_policy_unavailable",
+                            anyhow!("Could not verify the space's AI setting."),
+                        )
+                    });
+                }
+            }
+        }
         Ok(Self(claims))
     }
 }

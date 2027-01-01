@@ -203,6 +203,17 @@ describe("chatMessagePresentation", () => {
     expect(collapseLifecycleMessages(messages).map((message) => message.id)).toEqual(["first-done", "second-done"]);
   });
 
+  it("groups a direct space request with its history fallback even without any tool steps", () => {
+    const messages = [
+      createMessage({ id: "request", content: "Connect", timestamp: 100, messageType: "action_request",
+        metadata: { jobId: "job-1", messageType: "action_request", details: { spaceAccess: true } } }),
+      createMessage({ id: "reply", content: "I need read access to continue.", timestamp: 200, metadata: { jobId: "job-1" } }),
+    ];
+    const rows = synthesizeAgentJobThreadMessages(messages, messages);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.metadata?.threadMessages).toEqual(messages);
+  });
+
   it("leaves a card of a run with no step as its own message", () => {
     const messages: ChatMessage[] = [
       createMessage({

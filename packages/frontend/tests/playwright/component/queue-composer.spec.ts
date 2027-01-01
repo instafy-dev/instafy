@@ -18,7 +18,7 @@ const settledBoxShadow = (locator: Locator) => locator.evaluate(async node => {
 async function openFixture(page: Page, options: {
   width: number; theme?: string; count?: number; draft?: string; readonly?: boolean; stash?: boolean;
   utilities?: boolean; attachments?: number; sending?: boolean; messages?: boolean; webPage?: boolean;
-  reopen?: "studio" | "workspace"; transcriptQueue?: boolean; steerQueue?: boolean;
+  reopen?: "studio" | "workspace"; dock?: boolean; transcriptQueue?: boolean; steerQueue?: boolean;
 }) {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -41,6 +41,7 @@ async function openFixture(page: Page, options: {
   if (options.utilities) params.set("utilities", "1");
   if (options.attachments !== undefined) params.set("attachments", String(options.attachments));
   if (options.sending) params.set("sending", "1");
+  if (options.dock) params.set("dock", "1");
   if (options.reopen) params.set("reopen", options.reopen);
   if (options.messages) params.set("messages", "1");
   if (options.webPage) params.set("webpage", "1");
@@ -207,6 +208,165 @@ for (const theme of ["light", "dark"]) {
     expect(errors).toEqual([]);
   });
 }
+
+test("the iPhone chat dock stays out of the draft during a keyboard turn", async ({ page }) => {
+  const { errors } = await openFixture(page, { width: 402, reopen: "studio", count: 0, dock: true });
+  await openSavedChat(page).click();
+  const dock = page.getByTestId("mobile-chat-dock");
+  await expect(dock).toBeVisible();
+  const layout = page.locator("#root");
+  await layout.evaluate(node => {
+    node.className = "studio-context-layout";
+    node.dataset.nativeIos = "true";
+    node.dataset.keyboardOpen = "true";
+  });
+  for (const turn of ["keyboard", "return"]) {
+    await layout.evaluate((node, value) => { node.dataset.rotating = value; }, turn);
+    await expect(dock).toBeHidden();
+  }
+  // The returning row must start collapsed and grow with the viewport.
+  const heights = await dock.evaluate(node => {
+    const shell = document.getElementById("root")!;
+    delete shell.dataset.rotating;
+    delete shell.dataset.keyboardOpen;
+    shell.dataset.keyboardMoving = "closing";
+    const animation = node.getAnimations()[0];
+    animation.pause();
+    return [0, 75, 170, 230].map(ms => {
+      animation.currentTime = ms;
+      return node.getBoundingClientRect().height;
+    });
+  });
+  expect(heights[0]).toBe(0);
+  expect(heights[1]).toBeGreaterThan(0);
+  expect(heights[1]).toBeLessThan(heights[2]);
+  expect(heights.slice(2)).toEqual([48, 48]);
+  await expect(dock).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("a late iPhone home inset cannot pull the draft back up after dismissal", async ({ page }) => {
+  const { errors } = await openFixture(page, { width: 402, reopen: "studio" });
+  const bottoms = await page.locator("#root").evaluate(root => {
+    const shell = root.appendChild(document.createElement("div"));
+    shell.className = "studio-context-layout";
+    shell.dataset.nativeIos = "true";
+    shell.style.height = "539px";
+    const panel = shell.appendChild(document.createElement("div"));
+    panel.dataset.testid = "chat-panel-root";
+    panel.style.height = "100%";
+    panel.getBoundingClientRect();
+    shell.dataset.keyboardMoving = "closing";
+    shell.style.height = "874px";
+    panel.style.height = "calc(100% - 26px)";
+    const resize = shell.getAnimations()[0];
+    const inset = panel.getAnimations()[0];
+    // WebKit can restore the inset a few frames after the viewport starts growing.
+    return [190, 230, 260, 310].map(ms => {
+      resize.currentTime = ms;
+      inset.currentTime = ms - 40;
+      return panel.getBoundingClientRect().bottom;
+    });
+  });
+  expect(bottoms).toEqual([...bottoms].sort((a, b) => a - b));
+  expect(errors).toEqual([]);
+});
+
+test("the iPhone keyboard uncovers the dark chat background", async ({ page }) => {
+  const { errors } = await openFixture(page, { width: 402, theme: "dark", reopen: "studio" });
+  await openSavedChat(page).click();
+  const body = page.locator("body");
+  await expect(body).toHaveCSS("background-color", "rgb(20, 20, 20)");
+  await page.locator("#root").evaluate(shell => {
+    shell.className = "studio-context-layout";
+    shell.dataset.nativeIos = "true";
+  });
+  await expect(body).toHaveCSS("background-color", "rgb(29, 29, 29)");
+  await page.evaluate(() => document.documentElement.classList.remove("dark"));
+  await expect(body).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  expect(errors).toEqual([]);
+});
+
+test("the iPhone draft gets a head start only before the software keyboard moves", async ({ page }) => {
+  const { errors } = await openFixture(page, { width: 402, reopen: "studio", dock: true, draft: "Will it rain?" });
+  await openSavedChat(page).click();
+  const input = editor(page);
+  await input.evaluate(node => {
+    const shell = document.getElementById("root")!;
+    shell.className = "studio-context-layout";
+    shell.dataset.nativeIos = "true";
+    const panel = node.closest("form")!.parentElement!;
+    panel.dataset.testid = "chat-panel-root";
+    panel.style.animationPlayState = "paused";
+  });
+  const panel = page.getByTestId("chat-panel-root");
+  await input.click();
+  await expect(panel).toHaveCSS("animation-name", "none");
+  await input.blur();
+  await page.evaluate(() => { document.documentElement.dataset.iphoneKeyboard = ""; });
+  await input.focus();
+  await expect(panel).toHaveCSS("animation-name", "none");
+  await input.blur();
+  await input.click();
+  await expect(panel).toHaveCSS("animation-name", "studio-keyboard-start");
+  const [lift, firstFrame] = await panel.evaluate(node => {
+    node.getAnimations()[0].currentTime = 85;
+    const lift = -new DOMMatrix(getComputedStyle(node).transform).m42;
+    const shell = document.getElementById("root")!;
+    // An 874px screen becomes 539px high and loses the navigation row.
+    shell.style.height = "874px";
+    const bottom = shell.offsetHeight - shell.querySelector<HTMLElement>(".mobile-chat-dock")!.offsetHeight;
+    shell.dataset.keyboardMoving = "opening";
+    shell.style.height = "539px";
+    return [lift, bottom - shell.getBoundingClientRect().height];
+  });
+  expect(lift).toBeCloseTo(80);
+  expect(firstFrame).toBeGreaterThanOrEqual(lift);
+  await expect(panel).toHaveCSS("animation-name", "none");
+  await page.locator("#root").evaluate(node => {
+    node.dataset.keyboardOpen = "true";
+    delete node.dataset.keyboardMoving;
+  });
+  await expect(panel).toHaveCSS("animation-name", "none");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.locator("#root").evaluate(node => { delete node.dataset.keyboardOpen; });
+  await expect(panel).toHaveCSS("animation-name", "none");
+  expect(errors).toEqual([]);
+});
+
+test("the first wide iPhone draft fits while the keyboard turns", async ({ page }) => {
+  const draft = "Take a map and a spare raincoat on the long trail. ".repeat(5);
+  const { errors, cdp } = await openFixture(page, { width: 874, reopen: "studio", draft });
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  await openSavedChat(page).click();
+  await editor(page).focus();
+  const send = page.getByTestId("chat-send-button");
+  const right = () => send.evaluate(node => node.getBoundingClientRect().right);
+  const settled = await right();
+  expect(settled).toBeGreaterThan(402);
+  const firstPaint = () => send.evaluate(button => {
+    const shell = document.getElementById("root")!;
+    shell.className = "studio-context-layout";
+    shell.dataset.nativeIos = "true";
+    shell.dataset.rotating = "keyboard";
+    // WebKit can wrap the full portrait draft before scrolling to its caret.
+    shell.dataset.shortKeyboard = "true";
+    shell.style.setProperty("--studio-vh", "194px");
+    const form = button.closest("form")!.getBoundingClientRect();
+    const { top, right, bottom } = button.getBoundingClientRect();
+    delete shell.dataset.rotating;
+    return { right, clearance: Math.min(top - form.top, form.bottom - bottom) };
+  });
+  const turning = await firstPaint();
+  expect(turning.right).toBeGreaterThan(0);
+  expect(turning.right).toBeLessThanOrEqual(402);
+  expect(turning.clearance).toBeGreaterThanOrEqual(0);
+  expect(await right()).toBeCloseTo(settled);
+  await page.setViewportSize({ width: 1024, height: 768 });
+  expect((await firstPaint()).right).toBeCloseTo(await right());
+  await expect(editor(page)).toBeFocused();
+  expect(errors).toEqual([]);
+});
 
 test("turning an iPhone upright ignores stale side insets even with the keyboard open", async ({ page }) => {
   // Keep the draft on one line even with Linux fonts and classic scrollbars.

@@ -184,10 +184,10 @@ test("discovery over this repository finds every Docker Hub base and BuildKit pi
   assert.ok(images.every((image) => image.sources.every((source) => !source.startsWith("codex/"))));
   assert.equal(new Set(images.map((image) => `${image.path}@${image.digest}`)).size, images.length);
   assert.equal(new Set(images.map((image) => `${image.path}:${image.mirrorTag}`)).size, images.length);
-  // The bases named in the change that introduced the mirror.
   const paths = new Set(images.map((image) => image.path));
+  assert.equal(paths.has("docker/dockerfile"), false, "use the pinned BuildKit frontend without an extra registry pull");
   for (const expected of ["library/rust", "library/debian", "library/node", "library/golang", "library/alpine",
-    "docker/dockerfile", "moby/buildkit"]) {
+    "moby/buildkit"]) {
     assert.ok(paths.has(expected), expected);
   }
   const node = images.find((image) => image.digest === "sha256:6f7b03f7c2c8e2e784dcf9295400527b9b1270fd37b7e9a7285cf83b6951452d");

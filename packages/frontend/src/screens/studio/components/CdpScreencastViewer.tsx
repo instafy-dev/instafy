@@ -29,6 +29,9 @@ export type CdpScreencastViewerProps = {
   onTransportError: (message: string, fatal: boolean) => void;
 };
 
+// Behind Chat the same tab stays connected. Let the origin coalesce moving
+// pictures there, well below its five-second frame acknowledgement timeout.
+const HIDDEN_FRAME_INTERVAL_MS = 250;
 const CDP_FIRST_FRAME_TIMEOUT_MS = 10_000;
 const CDP_INPUT_READY_TIMEOUT_MS = 10_000;
 /**
@@ -81,6 +84,13 @@ function withInitialViewport(wsUrl: string, viewport: CdpScreencastViewport): st
 }
 
 function base64JpegBlob(data: string): Blob {
+  // Avoid a binary string and a byte-at-a-time copy on newer WebViews.
+  const decoder = Uint8Array as typeof Uint8Array & {
+    fromBase64?: (value: string) => Uint8Array<ArrayBuffer>;
+  };
+  if (decoder.fromBase64) {
+    return new Blob([decoder.fromBase64(data)], { type: "image/jpeg" });
+  }
   const binary = window.atob(data);
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index += 1) {
@@ -131,6 +141,7 @@ export function CdpScreencastViewer({
 }: CdpScreencastViewerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeRef = useRef(active);
+  const releaseFrameRef = useRef<(() => void) | null>(null);
   const inputEnabledRef = useRef(inputEnabled);
   const requestInputResizeRef = useRef<((force: boolean) => void) | null>(null);
   const inputSocketStartedWithAuthorityRef = useRef(false);
@@ -157,6 +168,12 @@ export function CdpScreencastViewer({
     let connected = false;
     let readyReceived = false;
     let firstFrameTimer: number | null = null;
+    let frameAckTimer: number | null = null;
+    const clearFrameAck = () => {
+      if (frameAckTimer !== null) window.clearTimeout(frameAckTimer);
+      frameAckTimer = null;
+      releaseFrameRef.current = null;
+    };
     let retryTimer: number | null = null;
     const currentViewport = initialViewport(canvas);
     setRemoteBrowserSurfaceContentSize(
@@ -210,6 +227,22 @@ export function CdpScreencastViewer({
         }
       };
 
+      const acknowledge = (frameId: number) => {
+        // Only the most recent id can release a pending frame at the origin.
+        // An older decode may still finish after a timeout.
+        if (!connected || activeRef.current || frameId !== latestFrameId) {
+          send({ type: "ack", frameId });
+          return;
+        }
+        clearFrameAck();
+        const release = () => {
+          clearFrameAck();
+          send({ type: "ack", frameId });
+        };
+        releaseFrameRef.current = release;
+        frameAckTimer = window.setTimeout(release, HIDDEN_FRAME_INTERVAL_MS);
+      };
+
       nextSocket.addEventListener("message", (event) => {
         const message = parseCdpScreencastServerMessage(event.data);
         if (!message || disposed || superseded) {
@@ -251,7 +284,7 @@ export function CdpScreencastViewer({
               // Release origin-side backpressure before reporting Ready. On a
               // higher-latency controller/tunnel path, navigation can otherwise
               // race ahead of this first acknowledgement.
-              send({ type: "ack", frameId: message.frameId });
+              acknowledge(frameId);
               if (painted && readyReceived && !connected) {
                 connected = true;
                 if (firstFrameTimer !== null) {
@@ -286,6 +319,7 @@ export function CdpScreencastViewer({
       });
       nextSocket.addEventListener("close", (event) => {
         if (!disposed && !askAgain()) {
+          clearFrameAck();
           if (firstFrameTimer !== null) {
             window.clearTimeout(firstFrameTimer);
             firstFrameTimer = null;
@@ -328,6 +362,7 @@ export function CdpScreencastViewer({
 
     return () => {
       disposed = true;
+      clearFrameAck();
       if (firstFrameTimer !== null) {
         window.clearTimeout(firstFrameTimer);
       }
@@ -342,6 +377,12 @@ export function CdpScreencastViewer({
       socket?.close(1000, "viewer disposed");
     };
   }, [connectionGeneration, wsUrl]);
+
+  // Release the queued picture immediately when the user returns. This does
+  // not restart the viewer or change its input authority.
+  useEffect(() => {
+    if (active) releaseFrameRef.current?.();
+  }, [active]);
 
   useEffect(() => {
     const canvas = canvasRef.current;

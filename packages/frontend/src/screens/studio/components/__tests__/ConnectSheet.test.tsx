@@ -858,6 +858,16 @@ describe("ConnectSheet", () => {
       expect(s.onSetUpAgain).not.toHaveBeenCalled();
     });
 
+    it("offers a private save alongside the manual path when Desktop supports it", async () => {
+      vi.stubGlobal("instafyDesktop", { personalBrowserSavePrivateKey: vi.fn() });
+      try {
+        await render({ initial: notion, spies: spies() });
+        expect(query('[data-testid="connect-confirm-needs-line"]')?.textContent).toMatch(/Save key.*paste/);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
     it("says that setup asks for more than one value, and names them only in Details", async () => {
       // Not how many: FreeFinance lists four, and its setup asks for two or three.
       const settings = ["BOT_TOKEN", "SIGNING_SECRET", "TEAM_ID"];

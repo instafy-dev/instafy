@@ -17,7 +17,7 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
-it("offers the setting after an installed version change, independent of telemetry", async () => {
+it("reports an installed version change without prompting again on older Desktop builds", async () => {
   vi.useFakeTimers();
   const offer = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(window, "instafyDesktop", {
@@ -34,6 +34,6 @@ it("offers the setting after an installed version change, independent of telemet
   expect(offer).not.toHaveBeenCalled();
   vi.mocked(readDesktopUpdaterStatus).mockResolvedValue({ ...status, currentVersion: "1.2.4" });
   await vi.advanceTimersByTimeAsync(60_000);
-  expect(offer).toHaveBeenCalledOnce();
+  expect(offer).not.toHaveBeenCalled();
   expect(postDesktopUpdateEvent).toHaveBeenCalledWith(expect.objectContaining({ eventType: "install_applied" }));
 });

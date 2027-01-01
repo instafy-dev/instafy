@@ -9,9 +9,10 @@ type BrowserSessionState = ReturnType<typeof useChatBrowserSessionState>;
 
 const setSessionRuntimeOverride = vi.fn();
 const refreshRuntimeStatuses = vi.fn();
-function TestHarness({ resultRef, userId = "user-1", projectId = "project-1", onHydrated }: {
+function TestHarness({ resultRef, userId = "user-1", projectId = "project-1", onHydrated, onBinding }: {
   resultRef: { current: BrowserSessionState | null }; userId?: string | null; projectId?: string;
   onHydrated?: (userId: string | null, runtimeId: string | null) => void;
+  onBinding?: (projectId: string, resolved: string | null, exact: string | null) => void;
 }) {
   resultRef.current = useChatBrowserSessionState({
     currentUserId: userId,
@@ -23,7 +24,10 @@ function TestHarness({ resultRef, userId = "user-1", projectId = "project-1", on
     refreshRuntimeStatuses,
     setSessionRuntimeOverride,
   });
-  const { browserSessionStateHydrated, exactBrowserRuntimeId } = resultRef.current;
+  const { browserSessionStateHydrated, exactBrowserRuntimeId, resolvedBrowserRuntimeId } = resultRef.current;
+  useEffect(() => {
+    onBinding?.(projectId, resolvedBrowserRuntimeId, exactBrowserRuntimeId);
+  }, [projectId, resolvedBrowserRuntimeId, exactBrowserRuntimeId, onBinding]);
   useEffect(() => {
     if (browserSessionStateHydrated) onHydrated?.(userId, exactBrowserRuntimeId);
   }, [browserSessionStateHydrated, exactBrowserRuntimeId, onHydrated, userId]);
@@ -245,7 +249,9 @@ describe("useChatBrowserSessionState", () => {
       await act(async () => resultRef.current?.handleBrowserRuntimeIdResolved("first-browser"));
       await act(async () => resultRef.current?.handleBrowserSessionOpenChange(false));
       const stale = resultRef.current!;
-      await act(async () => root.render(<TestHarness resultRef={resultRef} {...next} />));
+      const onBinding = vi.fn();
+      await act(async () => root.render(<TestHarness resultRef={resultRef} {...next} onBinding={onBinding} />));
+      expect(onBinding).toHaveBeenNthCalledWith(1, next.projectId, null, null);
       expect(resultRef.current?.browserSessionStateHydrated).toBe(true);
       expect(resultRef.current?.exactBrowserRuntimeId).toBeNull();
       expect(resultRef.current?.browserSessionOpen).toBe(false);

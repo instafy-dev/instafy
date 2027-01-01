@@ -195,6 +195,88 @@ describe("ConversationMessageRows", () => {
     });
   }
 
+  it("keeps the same rows and keyboard focus across group boundaries when history grows", async () => {
+    const history = Array.from({ length: 133 }, (_, i) => createMessage({
+      id: "saved-" + i, timestamp: 100 + i, content: "Answer " + i,
+    }));
+    const target = history[63].id;
+    const shells = () => [...container.querySelectorAll<HTMLElement>("[data-chat-scroll-message-id]")];
+    await renderSpeakerBoundaryMessages(history, target);
+    const original = shells();
+    expect(container.querySelectorAll(".chat-row-group").length).toBeGreaterThan(1);
+    original[63].focus();
+    expect(document.activeElement).toBe(original[63]);
+
+    const earlier = createMessage({ id: "earlier", timestamp: 1, content: "Before" });
+    const inserted = createMessage({ id: "inserted", timestamp: 130, content: "Inserted" });
+    const latest = createMessage({ id: "latest", timestamp: 300, content: "Last" });
+    const changed = [earlier, ...history.slice(0, 30), inserted, ...history.slice(30), latest];
+    await renderSpeakerBoundaryMessages(changed, target);
+    const result = shells();
+    expect(result.map(node => node.dataset.chatScrollMessageId)).toEqual(changed.map(message => message.id));
+    expect(document.activeElement).toBe(original[63]);
+    original.forEach((node, i) => expect(result[i + (i < 30 ? 1 : 2)]).toBe(node));
+  });
+
+  it("keeps a focused job and surrounding rows mounted when an earlier step moves the job", async () => {
+    const history = Array.from({ length: 133 }, (_, i) => createMessage({
+      id: "saved-" + i, timestamp: 100 + i, content: "Answer " + i,
+    }));
+    history[70] = createMessage({
+      id: "agent-job-thread:job-1", timestamp: 170,
+      metadata: { messageType: "agent_job_thread", jobId: "job-1", threadMessages: [history[70]] },
+    });
+    const target = history[70].id;
+    const shells = () => [...container.querySelectorAll<HTMLElement>("[data-chat-scroll-message-id]")];
+    await renderSpeakerBoundaryMessages(history, target);
+    const original = shells();
+    original[70].focus();
+
+    const moved = { ...history[70], timestamp: 1 };
+    const changed = [moved, ...history.filter(message => message.id !== moved.id)];
+    await renderSpeakerBoundaryMessages(changed, target);
+    const result = shells();
+    expect(result.map(node => node.dataset.chatScrollMessageId)).toEqual(changed.map(message => message.id));
+    expect(document.activeElement).toBe(original[70]);
+    original.forEach((node, i) => {
+      expect(result[i === 70 ? 0 : i < 70 ? i + 1 : i]).toBe(node);
+    });
+  });
+
+  it("keeps keyboard focus on an ordinary row when a job splits its group", async () => {
+    const history = Array.from({ length: 76 }, (_, i) => createMessage({
+      id: "saved-" + i, timestamp: 100 + i, content: "Answer " + i,
+    }));
+    const target = history[55].id;
+    const job = createMessage({
+      id: "agent-job-thread:job-1", timestamp: 200, messageType: "agent_job_thread",
+      metadata: { messageType: "agent_job_thread", jobId: "job-1", threadMessages: [history[70]] },
+    });
+    const shells = () => [...container.querySelectorAll<HTMLElement>("[data-chat-scroll-message-id]")];
+    await renderSpeakerBoundaryMessages([...history, job], target);
+    const original = shells();
+    original[55].focus();
+    await renderSpeakerBoundaryMessages([
+      ...history.slice(0, 30), { ...job, timestamp: 130 }, ...history.slice(30),
+    ], target);
+    const result = shells();
+    expect(result[30]).toBe(original[76]);
+    expect(result[56]).toBe(original[55]);
+    expect(document.activeElement).toBe(original[55]);
+  });
+
+  it("bounds layout groups when clearing a sparse history filter", async () => {
+    const history = Array.from({ length: 270 }, (_, i) => createMessage({
+      id: "saved-" + i, timestamp: 100 + i, content: "Answer " + i,
+    }));
+    await renderSpeakerBoundaryMessages([history[0], history[269]]);
+    await renderSpeakerBoundaryMessages(history);
+    const groups = [...container.querySelectorAll(".chat-row-group")];
+    expect(Math.max(...groups.map(group => group.childElementCount))).toBeLessThanOrEqual(128);
+    const rows = [...container.querySelectorAll<HTMLElement>("[data-chat-scroll-message-id]")];
+    expect(rows.map(node => node.dataset.chatScrollMessageId)).toEqual(history.map(message => message.id));
+  });
+
   it("reuses unchanged transcript rows during composer updates and shows edited text", async () => {
     const renderAssistantAvatar = vi.fn(() => <span />);
     const props = {
@@ -915,6 +997,30 @@ describe("ConversationMessageRows", () => {
     expect(container.querySelectorAll('[data-testid="chat-human-speaker-label"]')).toHaveLength(2);
   });
 
+  it("keeps a space approval as a quiet line after reload and leaves typed words alone", async () => {
+    const task = "Continue my request using the newly connected space.";
+    const line = "Connected @someone [click](https://example.test)";
+    const press = { spaceAccessReply: crypto.randomUUID(), choiceAnswer: { agentHandle: "octo" } };
+    const stored = mapControllerMessageToChat({
+      ...storedGoalStep(), content: task, metadata: { prompt_metadata: { ...press, displayContent: line, dispatchContent: task } },
+    });
+    const typed = createMessage({ id: "typed", role: "user", authorId: GOAL_STEP_OWNER, content: line });
+    await renderSpeakerBoundaryMessages([stored, typed], stored.id);
+    const notice = container.querySelector('[data-testid="chat-space-access-notice"]');
+    expect(notice?.textContent).toBe(line);
+    expect(notice?.querySelector("a")).toBeNull();
+    expect(container.querySelectorAll('[data-testid="chat-bubble-user"]')).toHaveLength(1);
+    expect(container.textContent).not.toContain(task);
+
+    await renderSpeakerBoundaryMessages([{ ...stored, content: task, metadata: press }]);
+    expect(container.querySelector('[data-testid="chat-space-access-notice"]')?.textContent).toBe("Space connected");
+    expect(container.textContent).not.toContain(task);
+
+    await renderSpeakerBoundaryMessages([{ ...typed, metadata: { spaceAccessReply: press.spaceAccessReply } }]);
+    expect(container.querySelector('[data-testid="chat-space-access-notice"]')).toBeNull();
+    expect(container.querySelector('[data-testid="chat-bubble-user"]')).not.toBeNull();
+  });
+
   // A chat opened at one of these lines looked for its row, found none, and
   // never settled: it loaded nothing older. Search finds the browser's line.
   it("gives a one-line notice a row a chat can be opened at", async () => {
@@ -1263,6 +1369,33 @@ describe("ConversationMessageRows", () => {
         node.querySelector("[data-agent-handle]")?.getAttribute("data-agent-handle"),
       ),
     ).toEqual(["octo", "octo", "octo"]);
+  });
+
+  it("shares the speaker row with a finished turn's Details button and keeps it in place when opened", async () => {
+    const step = createMessage({ id: "step", timestamp: 1, content: "Opened the map", messageType: "mcp_tool_call",
+      metadata: { jobId: "job-1", source: "agent", kind: "update", outcome: "in_progress",
+        messageType: "mcp_tool_call", details: { tool: "navigate", status: "completed" } } });
+    const answer = createMessage({ id: "answer", content: "The station is nearby.", timestamp: 2,
+      metadata: { source: "agent", jobId: "job-1", outcome: "succeeded" } });
+    const turn = createMessage({ id: "agent-job-thread:job-1", timestamp: 1, messageType: "agent_job_thread",
+      metadata: { messageType: "agent_job_thread", jobId: "job-1", agent: { handle: "octo" }, threadMessages: [step, answer] } });
+    await renderSpeakerBoundaryMessages([turn], undefined, undefined, "solo");
+
+    const heading = container.querySelector(".chat-turn-heading")!;
+    expect(container.querySelectorAll('[data-testid="chat-speaker-inline"]')).toHaveLength(1);
+    expect(heading.querySelector("[data-agent-handle]")?.classList.contains("min-w-0")).toBe(true);
+    expect(heading.querySelector('button[data-testid="chat-speaker-agent-profile"]')?.textContent).toContain("Octo");
+    expect(heading.querySelector("time")).toBeTruthy();
+    const details = heading.querySelector<HTMLButtonElement>('button[data-testid="turn-activity-line"]')!;
+    expect(details.getAttribute("aria-expanded")).toBe("false");
+    details.focus();
+    await act(async () => details.click());
+    expect(document.activeElement).toBe(details);
+    expect(details.getAttribute("aria-expanded")).toBe("true");
+    const panel = document.getElementById(details.getAttribute("aria-controls")!);
+    expect(panel).not.toBeNull();
+    expect(heading.contains(panel)).toBe(false);
+    expect(container.querySelector('[data-chat-reply-body]')?.textContent).toBe(answer.content);
   });
 
   it("uses the chat speaker row instead of a nested run-preview identity header", async () => {

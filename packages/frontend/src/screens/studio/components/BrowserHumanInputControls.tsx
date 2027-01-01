@@ -57,6 +57,7 @@ export function BrowserHumanInputControls(props: BrowserHumanInputOptions & Brow
 
 type HumanInputControlsProps = Pick<BrowserHumanInputOptions, "humanControlConfirmed" | "canContinue" | "takeControl"> & {
   state: BrowserHumanInputState;
+  guidedSignIn?: boolean;
   /**
    * The turn that paused still holds the browser while it ends (it writes
    * its reply after the pause): Let Octo continue shows from the pause, and
@@ -91,11 +92,13 @@ function HumanInputControls(props: HumanInputControlsProps & { takeOver?: ReactN
   // What the pause asks of the person, by its kind: a cookie notice the
   // browser could not decline is answered on the page, fields are filled and
   // buttons pressed.
-  const manualGuidance = state.request?.kind === "cookies"
-    ? "Answer the highlighted cookie notice, then let Octo continue."
-    : state.request
-      ? humanInputGuidance(state.request.fields)
-      : "You control the browser. Finish your changes on the page, then let Octo continue.";
+  const manualGuidance = props.guidedSignIn
+    ? "Finish signing in on the page. Use this button only if Octo is still waiting."
+    : state.request?.kind === "cookies"
+      ? "Answer the highlighted cookie notice, then let Octo continue."
+      : state.request
+        ? humanInputGuidance(state.request.fields)
+        : "You control the browser. Finish your changes on the page, then let Octo continue.";
   const waitingGuidance = state.busy === "continue"
     ? "Continuing Octo's task. Input remains locked."
     : "Waiting for agent control to stop. Input remains locked.";

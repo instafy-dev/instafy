@@ -95,6 +95,31 @@ impl ControllerClient {
         }
     }
 
+    /// A valid signed grant can survive a change to the space policy. Only
+    /// the controller's explicit no-content response authorizes managed use.
+    pub(crate) async fn space_allows_managed_ai(&self, project_id: Uuid) -> Result<bool> {
+        let url = reqwest::Url::parse(&format!(
+            "{}/internal/managed-ai/authorize",
+            self.base_url.trim_end_matches('/')
+        ))?;
+        let response = self
+            .http
+            .post(url.clone())
+            .bearer_auth(&self.credential_lease_bearer)
+            .timeout(Duration::from_secs(5))
+            .json(&serde_json::json!({"projectId": project_id}))
+            .send()
+            .await?;
+        if response.url() != &url {
+            bail!("space AI authorization was redirected");
+        }
+        match response.status() {
+            StatusCode::NO_CONTENT => Ok(true),
+            StatusCode::FORBIDDEN => Ok(false),
+            _ => bail!("space AI authorization unavailable"),
+        }
+    }
+
     /// Each successful claim spends one attempt. A lost answer must never be
     /// retried or treated as permission to send. Never forward a controller body.
     pub(crate) async fn claim_persistent_model_request(

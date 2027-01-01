@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Github, Key, NavArrowLeft, Sparks } from "iconoir-react";
+import { Key, NavArrowLeft, Sparks } from "iconoir-react";
 import { Button } from "../../../components/Button";
 import { Input } from "../../../components/Input";
 import { Spinner } from "../../../components/Spinner";
@@ -7,12 +7,14 @@ import { Surface } from "../../../components/Surface";
 import { Text } from "../../../components/Text";
 import type { OfferedTurnEngine } from "../../../features/useOfferedTurnEngines";
 import { deriveGithubImportTargetPath } from "../../../services/runtimeController/githubImportPath";
-import { openExternalUrl } from "../../../utils/openExternalUrl";
+import { ConnectorOAuth } from "./device-auth/ConnectorOAuth";
+import type { DeviceAuthSession } from "./device-auth/useDeviceAuthFlow";
 import { CHAT_BUBBLE_MAX_WIDTH } from "./chatBubbleWidth";
 import { ConnectChipStrip, connectChipAccessibleName } from "./ConnectChipStrip";
 import {
   CARD_READ_ONLY_TOOL_CONNECTORS,
   CARD_TOOL_CONNECTORS,
+  GITHUB_CONNECTOR,
   isConnectorInstalled,
   type ProductConnector,
   type SkillConnector,
@@ -34,16 +36,6 @@ function collapsedToolTestId(connector: ProductConnector): string {
     ? "onboarding-collapsed-import-github-repo"
     : `onboarding-collapsed-${connector.id}`;
 }
-
-type GithubDeviceAuthSession = {
-  sessionId: string;
-  verificationUrl: string;
-  userCode: string;
-  expiresAt: string;
-  pollIntervalSeconds: number;
-  status: "pending" | "completed" | "failed" | "cancelled";
-  error?: string | null;
-};
 
 type ChatGettingStartedMode = "root" | "github";
 
@@ -68,6 +60,7 @@ interface ChatGettingStartedCardProps {
    */
   showConnectTools: boolean;
   managedAiOffer: GettingStartedManagedAiOffer | null;
+  spaceAiNotice?: string | null;
   selectedAi: "managed" | "connected" | null;
   /**
    * Label of the saved connection in use, once hydrated; null until then. Or
@@ -93,7 +86,7 @@ interface ChatGettingStartedCardProps {
   githubImportBusy: boolean;
   githubImportElapsedSeconds: number;
   githubImportError: string | null;
-  githubDeviceAuthSession: GithubDeviceAuthSession | null;
+  githubDeviceAuthSession: DeviceAuthSession | null;
   githubDeviceAuthError: string | null;
   onGithubRepoDraftChange: (value: string) => void;
   onGithubRefDraftChange: (value: string) => void;
@@ -141,6 +134,7 @@ export function ChatGettingStartedCard({
   installedSkillNames,
   showConnectTools,
   managedAiOffer,
+  spaceAiNotice,
   selectedAi,
   connectedAiLabel,
   aiViewState,
@@ -349,7 +343,7 @@ export function ChatGettingStartedCard({
                 {aiChoiceHeading}
               </Text>
               <Text as="p" variant="caption" tone="muted" className="mt-0.5" data-testid="onboarding-ai-choice-line">
-                {aiChoiceLine}
+                {spaceAiNotice ? `${spaceAiNotice} ` : null}{aiChoiceLine}
               </Text>
               <div className={`mt-2 grid gap-2 ${managedAiChoice ? "@sm:grid-cols-2" : ""}`}>
                 {managedAiChoice ? (
@@ -528,89 +522,18 @@ export function ChatGettingStartedCard({
               data-testid="onboarding-github-ref-input"
             />
             <Text as="p" variant="caption" tone="muted" className="text-xs">
-              Public repos import without login. For a private repo, use Connect GitHub: you
-              approve a short code on GitHub. No password is entered here.
+              Public repositories import without signing in. Connect GitHub for private repositories.
             </Text>
-            {githubDeviceAuthError ? (
-              <Text as="p" variant="caption" tone="danger" className="text-xs">
-                {githubDeviceAuthError}
-              </Text>
-            ) : null}
-            {githubDeviceAuthSession ? (
-              <div className="rounded-2xl border border-slate-200/70 bg-slate-50/50 px-3 py-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950/20 dark:text-slate-300">
-                <div className="font-semibold text-slate-700 dark:text-slate-100">GitHub device login</div>
-                {githubDeviceAuthSession.status === "completed" ? (
-                  <Text as="div" variant="caption" tone="muted" className="mt-1 text-xs">
-                    Connected. Imports will use the GitHub account you approved.
-                  </Text>
-                ) : (
-                  <>
-                    <Text as="div" variant="caption" tone="muted" className="mt-1 text-xs">
-                      Open the login page and enter this code:
-                    </Text>
-                    <div className="mt-2 flex flex-wrap items-center gap-2">
-                      <code className="rounded-lg bg-slate-100 px-2 py-1 text-xs font-semibold tracking-wide text-slate-800 dark:bg-slate-800 dark:text-slate-100">
-                        {githubDeviceAuthSession.userCode}
-                      </code>
-                      <Button
-                        onPress={() => {
-                          try {
-                            void navigator.clipboard?.writeText(githubDeviceAuthSession.userCode);
-                          } catch {
-                            // ignore clipboard failures
-                          }
-                        }}
-                        variant="ghost"
-                        size="xs"
-                        radius="full"
-                        isDisabled={githubImportBusy}
-                      >
-                        Copy code
-                      </Button>
-                    </div>
-                    <div className="mt-2 flex flex-col gap-2 sm:flex-row">
-                      <Button
-                        onPress={() => void openExternalUrl(githubDeviceAuthSession.verificationUrl)}
-                        variant="primary"
-                        size="xs"
-                        radius="full"
-                        fullWidth
-                        isDisabled={githubImportBusy}
-                        className="justify-start sm:w-auto sm:flex-1"
-                      >
-                        Open login
-                      </Button>
-                      <Button
-                        onPress={onCancelGithubDeviceAuth}
-                        variant="outline"
-                        size="xs"
-                        radius="full"
-                        fullWidth
-                        isDisabled={githubImportBusy}
-                        className="justify-start sm:w-auto sm:flex-1"
-                      >
-                        Cancel login
-                      </Button>
-                    </div>
-                  </>
-                )}
-              </div>
-            ) : null}
+            <ConnectorOAuth
+              auth={GITHUB_CONNECTOR.auth}
+              session={githubDeviceAuthSession}
+              error={githubDeviceAuthError}
+              disabled={githubImportBusy}
+              begin={onBeginGithubDeviceAuth}
+              cancel={onCancelGithubDeviceAuth}
+              testId="onboarding-github-connect-button"
+            />
             <div className="flex flex-wrap gap-2">
-              {!githubDeviceAuthSession || githubDeviceAuthSession.status !== "completed" ? (
-                <Button
-                  variant="outline"
-                  size="xs"
-                  radius="full"
-                  onPress={onBeginGithubDeviceAuth}
-                  isDisabled={githubImportBusy}
-                  className="gap-2"
-                  data-testid="onboarding-github-connect-button"
-                >
-                  <Github className="h-3.5 w-3.5" aria-hidden="true" />
-                  Connect GitHub
-                </Button>
-              ) : null}
               <Button
                 variant="primary"
                 size="xs"

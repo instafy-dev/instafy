@@ -26,9 +26,30 @@ export function extractDockerPushDigest(output) {
   return matches[0];
 }
 
+export function isRetryableBlobFailure(output) {
+  // Only ignore Docker's normal layer progress. A mixed error list or a
+  // digest followed by an error leaves the outcome uncertain.
+  const lines = output.split(/\r?\n/u);
+  while (lines.at(-1) === "") lines.pop();
+  const header = /^The push refers to repository \[ghcr\.io\/[a-z0-9._/-]+\]$/u;
+  const layer = /^[0-9a-f]{12}: (?:Preparing|Waiting|Pushed|Layer already exists)$/u;
+  let i = header.test(lines[0]) ? 1 : 0;
+  while (layer.test(lines[i])) i++;
+  if (lines[i] === "unknown blob") return i === lines.length - 1;
+  if (lines[i] !== "errors:" || i + 1 >= lines.length) return false;
+  return lines.slice(i + 1).every(
+    (line) => line === "manifest blob unknown: blob unknown to registry",
+  );
+}
+
 function main() {
+  if (process.argv.length === 4 && process.argv[2] === "--retryable") {
+    const output = fs.readFileSync(process.argv[3], "utf8");
+    if (!isRetryableBlobFailure(output)) process.exitCode = 1;
+    return;
+  }
   if (process.argv.length !== 3) {
-    throw new Error("Usage: dockerPushDigest.mjs <docker-push-log>");
+    throw new Error("Usage: dockerPushDigest.mjs [--retryable] <docker-push-log>");
   }
   const logPath = path.resolve(process.argv[2]);
   const output = fs.readFileSync(logPath, "utf8");

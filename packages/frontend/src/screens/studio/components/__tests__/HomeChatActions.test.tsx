@@ -5,14 +5,20 @@ import { invalidateAccountNavigation } from "../../../../navigation/accountNavig
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connectionNamesKey } from "../ConnectedSpaceName";
-import { HomeChatActions, ManageSpaceConnections } from "../HomeChatActions";
+import { ActionRequestOrPreviewEntry } from "../ActionRequestOrPreviewEntry";
+import type { ChatMessage } from "../../types";
+import { HomeChatActions, ManageSpaceConnections, SpaceAccessPicker, useHomeAccount } from "../HomeChatActions";
 
 const mocks = vi.hoisted(() => ({
-  userId: "", selected: true, controllerAllowed: true,
+  userId: "", token: "", selected: true, controllerAllowed: true, useConversation: vi.fn(),
   listResult: vi.fn(), onOpen: vi.fn(), unavailable: vi.fn(), showStatus: vi.fn(), fetch: vi.fn(),
 }));
+vi.mock("../../../../conversations/useConversation", () => ({ useConversation: mocks.useConversation }));
+vi.mock("../../../../workspace/WorkspaceTabsProvider", () => ({ useWorkspaceTabs: vi.fn() }));
+vi.mock("../../../../projects/useProjects", () => ({ useProjects: vi.fn() }));
+vi.mock("../../../../projects/ProjectStateProvider", () => ({ useOptionalActiveProjectId: () => host }));
 vi.mock("../../../../providers/AuthProvider", () => ({
-  useAuth: () => ({ user: { id: mocks.userId }, session: { user: { id: mocks.userId }, access_token: "account-token" } }),
+  useAuth: () => ({ user: { id: mocks.userId }, session: { user: { id: mocks.userId }, access_token: mocks.token } }),
 }));
 vi.mock("../../../../status/useStatus", () => ({ useStatus: () => mocks }));
 vi.mock("../../../../auth/session", () => ({
@@ -58,6 +64,7 @@ describe("Private Home chat and connected spaces", () => {
     vi.stubGlobal("CSS", { escape: (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, "\\$&") });
     vi.stubGlobal("fetch", mocks.fetch);
     mocks.userId = owner;
+    mocks.token = "account-token";
     mocks.selected = true;
     mocks.controllerAllowed = true;
     const project = { projectId: host, ownerUserId: owner, projectName: "Planning", status: "active", projectType: "customer" };
@@ -235,6 +242,248 @@ describe("Private Home chat and connected spaces", () => {
       method: "POST", body: JSON.stringify({ userId: owner }),
     }));
     expect(mocks.onOpen).toHaveBeenCalledExactlyOnceWith(host, conversationId);
+  });
+
+  const approve = vi.fn(), dismiss = vi.fn();
+  const prompt: ChatMessage = {
+    id: "request", role: "user", authorId: owner, timestamp: 1, promptId: "p", content: "Check Design",
+    metadata: { prompt_metadata: { agentSelection: { active: ["helper"] } } },
+  };
+  const card: ChatMessage = {
+    id: crypto.randomUUID(), role: "assistant", content: "Connect", timestamp: 2, promptId: "p",
+    metadata: { agent: { handle: "helper" }, messageType: "action_request" },
+  };
+  const submit = vi.fn();
+  const access = async (messages = [prompt, card], visibility = "private") => {
+    mocks.useConversation.mockReturnValue({
+      activeConversationId: conversationId, messages, onSubmit: submit,
+      conversations: [{ localId: conversationId, visibility, lifecycleStatus: "active" }],
+    });
+    await act(async () => root.render(<QueryClientProvider client={client}>
+      <ActionRequestOrPreviewEntry message={messages.find(m => m.id === card.id) ?? card}
+        details={{ spaceAccess: true }} projectId={host} />
+    </QueryClientProvider>));
+  };
+  const visibleAccessCard = () => document.querySelector(".space-access-card > *");
+
+  it("connects once on approval, then resumes the same chat and agent with one stable send", async () => {
+    reply({ connections: [] });
+    await access();
+    expect(submit).not.toHaveBeenCalled();
+    reply({ ...connection, includeReviews: false });
+    const approveButton = byId("space-access-approve")!;
+    await act(async () => { approveButton.click(); approveButton.click(); });
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+    expect(mocks.fetch).toHaveBeenLastCalledWith(hostConnections, expect.objectContaining({
+      method: "POST", body: JSON.stringify({ targetProjectId: target, includeReviews: false, requestMessageId: card.id }),
+    }));
+    expect(submit).toHaveBeenCalledExactlyOnceWith(conversationId, "Connected Design", expect.objectContaining({
+      dispatchInput: expect.stringContaining(prompt.content),
+      agentHandles: ["helper"], targetAgentHandles: ["helper"], clientMessageId: `space-access:${card.id}`,
+      metadata: expect.objectContaining({ spaceAccessReply: card.id }), requireDispatch: true,
+    }));
+    expect(byId("space-access-approve")).toBeNull();
+  });
+
+  it("does not grant or continue on dismissal, shared chats, another owner or superseded turns", async () => {
+    const rows = [prompt, card];
+    await access(rows, "public");
+    await access([...rows, { ...prompt, promptId: "later" }]);
+    await access([{ ...prompt, authorId: other }, card]);
+    expect(mocks.fetch).not.toHaveBeenCalled();
+    reply({ connections: [] });
+    await access();
+    expect(visibleAccessCard()).toBe(byId("space-access-card"));
+    await click("space-access-dismiss");
+    expect(visibleAccessCard()).toBeNull();
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it.each(["recipient", "reviews", "account", "turn", "refresh"])("won't continue when the grant or scope changes (%s)", async change => {
+    reply({ connections: [] });
+    await access();
+    let finish!: (response: Response) => void;
+    mocks.fetch.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await click("space-access-approve");
+    if (change === "account") mocks.selected = false;
+    if (change === "refresh") {
+      mocks.token = "refreshed";
+      reply({ connections: [] });
+      await access();
+    }
+    if (change === "turn") await access([prompt, card, { ...prompt, promptId: "later" }]);
+    await act(async () => finish(Response.json({ ...connection, includeReviews: change === "reviews",
+      targetProjectId: change === "recipient" ? other : target })));
+    expect(submit).not.toHaveBeenCalled();
+    if (change === "refresh") expect(document.body.textContent).toContain("Check Connected spaces");
+  });
+
+  it("retries a failed continuation without granting again", async () => {
+    reply({ connections: [] });
+    await access();
+    reply({ ...connection, includeReviews: false });
+    let fail!: (reason: Error) => void;
+    submit.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    await click("space-access-approve");
+    expect(visibleAccessCard()?.textContent).toContain("Space connected. Continuing…");
+    await act(async () => fail(new Error("Busy")));
+    expect(visibleAccessCard()?.textContent).toContain("Couldn’t continue the chat.");
+    const retry = [...document.querySelectorAll("button")].find(button => button.textContent === "Retry");
+    reply({ connections: [{ ...connection, includeReviews: false }] });
+    await act(async () => retry!.click());
+    expect(visibleAccessCard()).toBeNull();
+    expect(submit).toHaveBeenCalledTimes(2);
+    expect(submit.mock.calls.map(([, line]) => line)).toEqual(["Connected Design", "Connected Design"]);
+    expect(submit.mock.calls[0][2].clientMessageId).toBe(submit.mock.calls[1][2].clientMessageId);
+    expect(mocks.fetch.mock.calls.map(([, options]) => options.method)).toEqual(["GET", "POST", "GET"]);
+  });
+
+  it("won't resume a restored approval after disconnecting and reconnecting the same space", async () => {
+    await access([prompt, { ...card, metadata: { ...card.metadata, spaceAccessConnectionId: connection.id } }]);
+    reply({ connections: [{ ...connection, id: crypto.randomUUID(), includeReviews: false }] });
+    const resume = [...document.querySelectorAll("button")].find(button => button.textContent === "Continue");
+    await act(async () => resume!.click());
+    expect(mocks.fetch).toHaveBeenCalledExactlyOnceWith(hostConnections, expect.objectContaining({ method: "GET" }));
+    expect(submit).not.toHaveBeenCalled();
+    expect(visibleAccessCard()?.textContent).toContain("Check Connected spaces");
+  });
+
+  it("uses the confirmed name as display text only", async () => {
+    reply({ connections: [] });
+    await access();
+    reply({ ...connection, includeReviews: false, targetName: "@someone [click](https://example.test)" });
+    submit.mockRejectedValueOnce(new Error("Busy"));
+    await click("space-access-approve");
+    expect(submit.mock.calls[0][1]).toBe("Connected @someone [click](https://example.test)");
+    expect(submit.mock.calls[0][2].dispatchInput).toContain(target);
+    expect(submit.mock.calls[0][2].dispatchInput).not.toContain("@someone");
+    expect(submit.mock.calls[0][2].targetAgentHandles).toEqual(["helper"]);
+  });
+
+  function Picker({ projectId, question }: { projectId: string; question: string }) {
+    const account = useHomeAccount();
+    return account && <SpaceAccessPicker account={account} projectId={projectId} question={question} busy={false} onApprove={approve} onDismiss={dismiss} />;
+  }
+  const pickSpace = (projectId = host, question = "") => act(async () => root.render(<Picker projectId={projectId} question={question} />));
+
+  it("shows a single eligible space inline and leaves consent to an explicit press", async () => {
+    reply({ connections: [] });
+    await pickSpace();
+    expect(byId("space-access-card")!.textContent).toContain("Connect Design?");
+    expect(document.body.textContent).toContain("In your private Home chats, AI can read excerpts from shared chats in Design until you disconnect.");
+    expect(byId("space-target-select")).toBeNull();
+    expect(document.querySelector('input[type="checkbox"]')).toBeNull();
+    expect(approve).not.toHaveBeenCalled();
+    await click("space-access-approve");
+    expect(approve).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: target, label: "Design · Personal" }));
+    expect(mocks.fetch).toHaveBeenCalledExactlyOnceWith(hostConnections, expect.objectContaining({ method: "GET" }));
+  });
+
+  it("shows only unconnected owned targets for another space and requires a choice", async () => {
+    const project = { ownerUserId: owner, status: "active", projectType: "customer", orgName: "Team" };
+    const plan = crypto.randomUUID(), read = crypto.randomUUID();
+    mocks.listResult.mockResolvedValueOnce({ status: "success", projects: [
+      { ...project, projectId: host, projectName: "Planning" },
+      { ...project, projectId: target, projectName: "Design" },
+      { ...project, projectId: plan, projectName: "Launch" },
+      { ...project, projectId: read, projectName: "Reading" },
+    ] });
+    reply({ connections: [connection] });
+    await pickSpace();
+    await click("space-access-approve");
+    expect(approve).not.toHaveBeenCalled();
+    await act(async () => byId("space-target-select")!.focus());
+    await click("space-target-select");
+    expect([...document.querySelectorAll('[role="option"]')].map(item => item.textContent))
+      .toEqual(["Choose a space", "Launch · Team", "Reading · Team"]);
+    await act(async () => option(plan)!.click());
+    await vi.waitFor(() => expect(document.activeElement).toBe(byId("space-target-select")));
+    expect(document.body.textContent).toContain("private Planning chats");
+    expect(document.body.textContent).toContain("Connect Launch?");
+    await click("space-access-approve");
+    expect(approve).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: plan, label: "Launch · Team" }));
+  });
+
+  it.each(["Design", "Planning", "Member"])("doesn't substitute the only eligible space when %s is unavailable", async name => {
+    const project = { ownerUserId: owner, status: "active", projectType: "customer" };
+    mocks.listResult.mockResolvedValueOnce({ status: "success", projects: [
+      { ...project, projectId: host, projectName: "Planning" },
+      { ...project, projectId: target, projectName: "Design" },
+      { ...project, projectId: crypto.randomUUID(), projectName: "Reading" },
+      { ...project, projectId: crypto.randomUUID(), projectName: "Member", ownerUserId: other },
+    ] });
+    reply({ connections: [connection] });
+    await pickSpace(host, `What happened in ${name}?`);
+    expect(byId("space-target-select")).not.toBeNull();
+    expect(byId("space-target-select")!.textContent).toContain("Choose a space");
+    await click("space-access-approve");
+    expect(approve).not.toHaveBeenCalled();
+  });
+
+  it("preselects a unique name from the question while leaving consent and corrections to the owner", async () => {
+    const project = { ownerUserId: owner, status: "active", projectType: "customer" };
+    const plan = crypto.randomUUID();
+    mocks.listResult.mockResolvedValueOnce({ status: "success", projects: [
+      { ...project, projectId: host, projectName: "Planning" },
+      { ...project, projectId: target, projectName: "Launch (web)" },
+      { ...project, projectId: plan, projectName: "App" },
+      { ...project, projectId: crypto.randomUUID(), projectName: "App" },
+    ] });
+    reply({ connections: [] });
+    await pickSpace(host, "What happened in App?");
+    await click("space-access-approve");
+    await pickSpace(host, "Check Launch (web) and App.");
+    await click("space-access-approve");
+    expect(approve).not.toHaveBeenCalled();
+    await pickSpace(host, "Has the application been released in launch (WEB)?");
+    expect(approve).not.toHaveBeenCalled();
+    expect(byId("space-access-card")!.textContent).toContain("Connect Launch (web)?");
+    const change = byId("space-target-select")!;
+    expect(change.querySelector('[aria-hidden="true"]')?.textContent).toBe("Change");
+    expect(change.getAttribute("aria-labelledby")?.split(" ").map(id => document.getElementById(id)?.textContent))
+      .toEqual(expect.arrayContaining(["Change space", "Launch (web) · Personal"]));
+    await click("space-access-approve");
+    expect(approve).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: target }));
+  });
+
+  it("opens Change in one press and disambiguates names before approving a different target", async () => {
+    const project = { ownerUserId: owner, status: "active", projectType: "customer", orgName: "North" };
+    const south = crypto.randomUUID();
+    mocks.listResult.mockResolvedValueOnce({ status: "success", projects: [
+      { ...project, projectId: host, projectName: "Planning" },
+      { ...project, projectId: target, projectName: "Design" },
+      { ...project, projectId: crypto.randomUUID(), projectName: "Archive" },
+      { ...project, projectId: south, projectName: "Archive", orgName: "South" },
+    ] });
+    reply({ connections: [] });
+    await pickSpace(host, "Check Design");
+    await act(async () => byId("space-target-select")!.focus());
+    await click("space-target-select");
+    expect(option(target)!.getAttribute("aria-selected")).toBe("true");
+    expect(option(south)!.textContent).toBe("Archive · South");
+    await act(async () => option(south)!.click());
+    await vi.waitFor(() => expect(document.activeElement).toBe(byId("space-target-select")));
+    expect(byId("space-access-card")!.textContent).toContain("Connect Archive · South?");
+    expect(document.body.textContent).toContain("shared chats in Archive · South until you disconnect");
+    expect(approve).not.toHaveBeenCalled();
+    await click("space-access-approve");
+    expect(approve).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: south }));
+  });
+
+  it("keeps unavailable connections and other accounts out of the chat picker", async () => {
+    reply({ connections: [connection] });
+    await pickSpace();
+    expect(byId("space-access-approve")).toBeNull();
+    await click("space-access-dismiss");
+    expect(dismiss).toHaveBeenCalledOnce();
+    reply({ connections: [] });
+    await pickSpace(target);
+    expect(document.body.textContent).toContain("private Design chats");
+    mocks.selected = false;
+    await click("space-access-approve");
+    expect(approve).not.toHaveBeenCalled();
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
   });
 
   it("allows explicit connections from personal Home with separate consent for scheduled reviews", async () => {

@@ -10,10 +10,10 @@ import { MERGE_GROUP_TRIGGER } from "./lib/mergeQueueTestBaseline.mjs";
 const root = path.resolve(import.meta.dirname, "..");
 const read = (file) => fs.readFileSync(path.join(root, ".github/workflows", file), "utf8");
 const triggers = (source) => source.slice(source.indexOf("\non:\n") + 5, source.search(/\n(?:concurrency|permissions|jobs):/u));
-// Every context main requires is reported by one of these workflows. Controller
-// database tests reports on every pull request and merge group, so main can
-// require it too (check-database-ci-routing binds its relevance job).
-const REQUIRED = {
+// Keep the workflows that report required checks and the path-scoped
+// simulator check on the same queued commit.
+const QUEUE_CHECKS = {
+  "ios-chat.yml": ["iPhone chat keyboard"],
   "build.yml": ["Secret scan", "JavaScript packages", "Go packages", "Rust packages", "Browser verification"],
   "npm-release.yml": ["Require reviewed Changeset release intent"],
   "public-boundary.yml": ["Public boundary (trusted base)"],
@@ -22,13 +22,13 @@ const REQUIRED = {
 
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
-test("exactly the workflows that report main's required checks run for queued merge groups", () => {
+test("only the registered check workflows run for queued merge groups", () => {
   for (const file of fs.readdirSync(path.join(root, ".github/workflows")).filter((name) => /\.ya?ml$/u.test(name))) {
     const source = read(file);
-    const expected = file in REQUIRED ? 1 : 0;
+    const expected = file in QUEUE_CHECKS ? 1 : 0;
     assert.equal(triggers(source).split(MERGE_GROUP_TRIGGER).length - 1, expected, file);
     assert.equal((source.match(/^  merge_group:$/gmu) ?? []).length, expected, file);
-    for (const name of REQUIRED[file] ?? []) assert.match(source, new RegExp(`^    name: ${escapeRegExp(name)}$`, "mu"), `${file}: ${name}`);
+    for (const name of QUEUE_CHECKS[file] ?? []) assert.match(source, new RegExp(`^    name: ${escapeRegExp(name)}$`, "mu"), `${file}: ${name}`);
   }
   const browser = read("browser-e2e.yml");
   for (const name of ["Personal Browser E2E", "Browser UI rendering", "Shared Browser profile E2E"]) assert.match(browser, new RegExp(`^    name: ${name}$`, "mu"));

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -8,6 +9,7 @@ import test from "node:test";
 // image inputs.
 import "./runtime-browser-host.test.mjs";
 import "./runtime-browser-cost.test.mjs";
+import "./local-browser-observe.test.mjs";
 import { isPackBinName } from "./install-skill-packs.mjs";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "..");
@@ -702,9 +704,12 @@ test("both runtime images carry the browser host stack and one shared uBlock dow
     'npm install -g "playwright@${PLAYWRIGHT_VERSION}"',
     "host_root=/opt/instafy/browser-host;",
     'install -m 0755 "$(command -v node)" "${host_root}/bin/node";',
-    'cp -a "${global_root}/playwright" "${host_root}/node_modules/playwright";',
-    'env -u NODE_PATH "${host_root}/bin/node" -e',
-    'if (!resolved.startsWith(root + "/")) throw new Error(');
+    'env -u NODE_PATH "${host_root}/bin/node" /tmp/install-browser-playwright.cjs');
+  for (const stage of ["runtime", "runtime-webdev"]) {
+    assertOrdered(dockerfileStage(source, stage), stage,
+      "source=docker/runtime/install-browser-playwright.cjs",
+      'env -u NODE_PATH', '/tmp/install-browser-playwright.cjs "$(npm root -g)"');
+  }
 });
 
 test("tunnel broker verifies the selected Rathole asset", () => {
@@ -789,7 +794,7 @@ test("full Git image builds share compilation and keep separate final stages", (
   }
 });
 
-test("runtime contract and Origin source edits rebuild the binaries without invalidating the dependency cook", () => {
+test("runtime contract, Git and Origin source edits rebuild the binaries without invalidating the dependency cook", () => {
   const file = read("docker/runtime/Dockerfile");
   const steps = (stage) => dockerfileStage(file, stage)
     .replace(/\\\n\s*/gu, " ").split("\n").map((line) => line.trim())
@@ -803,7 +808,7 @@ test("runtime contract and Origin source edits rebuild the binaries without inva
     "COPY packages/runtime-agent/Cargo.toml packages/runtime-agent/Cargo.lock packages/runtime-agent/",
     "COPY packages/runtime-contracts/Cargo.toml packages/runtime-contracts/build.rs packages/runtime-contracts/",
     "COPY packages/openai-proxy-server/Cargo.toml packages/openai-proxy-server/Cargo.toml",
-    "COPY packages/git-service/ packages/git-service/",
+    "COPY packages/git-service/Cargo.toml packages/git-service/",
     "COPY packages/origin-http-server/Cargo.toml packages/origin-http-server/",
     "COPY codex/codex-rs/ codex/codex-rs/",
     "COPY codex/third_party/v8/ codex/third_party/v8/",
@@ -814,9 +819,11 @@ test("runtime contract and Origin source edits rebuild the binaries without inva
     "COPY docker/runtime/cargo-config.toml /usr/local/cargo/config.toml",
     "COPY docker/runtime/cargo-source-stamps.sh /usr/local/bin/cargo-source-stamps",
   ]);
-  assert.equal(fs.existsSync(path.join(repositoryRoot, "packages/origin-http-server/build.rs")), false,
-    "Include any new Origin build script and its inputs in the dependency cook");
-  for (const pkg of ["packages/runtime-contracts", "packages/origin-http-server"]) {
+  for (const pkg of ["packages/git-service", "packages/origin-http-server"]) {
+    assert.equal(fs.existsSync(path.join(repositoryRoot, pkg, "build.rs")), false,
+      `Include any new ${pkg} build script and its inputs in the dependency cook`);
+  }
+  for (const pkg of ["packages/runtime-contracts", "packages/git-service", "packages/origin-http-server"]) {
     assert.ok(read(`${pkg}/src/lib.rs`).trim());
     const stub = `RUN mkdir -p ${pkg}/src && : > ${pkg}/src/lib.rs`;
     assertOrdered(chef.join("\n"), pkg, `COPY ${pkg}/Cargo.toml`, stub, "cargo chef prepare");
@@ -829,6 +836,9 @@ test("runtime contract and Origin source edits rebuild the binaries without inva
       assert.ok(stage.indexOf(copy) < run, command);
       if (stage === builder) {
         assertOrdered(stage[run], pkg, `test -s ${pkg}/src/lib.rs;`, "cargo-source-stamps prepare");
+        if (pkg === "packages/git-service") {
+          assertOrdered(stage[run], pkg, "test -s packages/git-service/src/policy.rs;", "cargo-source-stamps prepare");
+        }
       }
       const sources = stage[run].match(/cargo-source-stamps prepare "\$target" ([^;]+);/u);
       assert.ok(sources?.[1].split(" ").includes(`/src/${pkg}`), pkg);
@@ -884,7 +894,7 @@ test("runtime Rust builds share one persistent target mount and release cooks al
 
   // The application build starts from the cooked layer.
   assert.equal(builder[0], "FROM builder-deps AS builder");
-  // The builder replaces both library stubs and adds the agent sources.
+  // The builder replaces all three library stubs and adds the agent sources.
   // No runtime-agent tests or README should invalidate the application build.
   for (const path of ["packages/runtime-contracts", "packages/openai-proxy-server", "packages/git-service", "packages/origin-http-server", "codex", "proto"]) {
     assert.ok(deps.includes(`COPY --from=chef /src/${path} /src/${path}`), path);
@@ -893,6 +903,7 @@ test("runtime Rust builds share one persistent target mount and release cooks al
     builder.filter((line) => /^(?:COPY|ADD) /u.test(line)),
     [
       "COPY packages/runtime-contracts/src/ packages/runtime-contracts/src/",
+      "COPY packages/git-service/src/ packages/git-service/src/",
       "COPY packages/origin-http-server/src/ packages/origin-http-server/src/",
       "COPY packages/runtime-agent/Cargo.toml packages/runtime-agent/Cargo.lock packages/runtime-agent/",
       "COPY packages/runtime-agent/src/ packages/runtime-agent/src/",
@@ -1283,11 +1294,157 @@ test("both runtime images record the global Playwright directory for startup", (
   }
 });
 
+test("the private browser package scopes transport changes to local steps and preserves Playwright tools", () => {
+  const frontend = createRequire(path.join(repositoryRoot, "packages/frontend/package.json"));
+  const fromTest = createRequire(frontend.resolve("@playwright/test"));
+  const source = path.dirname(path.dirname(fromTest.resolve("playwright/package.json")));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "instafy-controller-")));
+  const installer = path.join(repositoryRoot, "docker/runtime/install-browser-playwright.cjs");
+  const root = path.join(dir, "node_modules");
+  const install = (from, to) => spawnSync(process.execPath, [installer, from, to], { encoding: "utf8" });
+  try {
+    const result = install(source, root);
+    assert.equal(result.status, 0, result.stderr);
+    const load = createRequire(path.join(root, "playwright/index.js"));
+    const utils = load.resolve("playwright-core/lib/utilsBundle");
+    assert.ok(utils.startsWith(root + path.sep));
+    // Exercise the private transport without opening any sockets. A normal
+    // consumer or debug session must keep the original Playwright settings.
+    const main = fs.readFileSync(load.resolve("playwright-core/lib/coreBundle"), "utf8");
+    assert.ok(main.includes("if (!instafyStep) this._initializePreview().catch"));
+    for (const [pageId, debug, pwdebug, compressed] of [
+      ["fixture", "", "", false],
+      ["", "", "", true],
+      ["fixture", "pw:api", "", true],
+      ["fixture", "", "1", true],
+    ]) {
+      const transport = spawnSync(process.execPath, ["-e", `
+        const assert = require("node:assert/strict");
+        const utils = require.resolve("playwright-core/lib/utilsBundle");
+        class Socket {
+          constructor(url, protocols, options) { this.options = options; }
+          on() {}
+          addEventListener() {}
+        }
+        const api = require(utils);
+        require.cache[utils].exports = { ...api, ws: Socket };
+        const { WebSocketTransport } = require("playwright-core/lib/coreBundle").server;
+        const deflate = (url) => new WebSocketTransport(null, url, url, {})._ws.options.perMessageDeflate;
+        const original = deflate("ws://browser.example/");
+        assert.ok(original && typeof original === "object");
+        assert.equal(deflate("ws://localhost.example/"), original);
+        for (const url of ["ws://127.0.0.1/", "wss://localhost/", "ws://[::1]/"]) {
+          assert.equal(deflate(url), ${compressed} ? original : false);
+        }
+        const { chromium } = require("playwright");
+        assert.equal(typeof chromium._instafyControlHandles, ${compressed} ? "undefined" : "function");
+        assert.equal(typeof chromium._instafyPageInfo, ${compressed} ? "undefined" : "function");
+        if (!${compressed}) {
+          assert.throws(() => chromium._instafyPageInfo({}, "Runtime.evaluate"), /Unexpected page info method/u);
+        }
+      `], {
+        cwd: path.join(root, "playwright"), encoding: "utf8",
+        env: { ...process.env, INSTAFY_SHARED_BROWSER_PAGE_ID: pageId, DEBUG: debug, PWDEBUG: pwdebug },
+      });
+      assert.equal(transport.status, 0, transport.stderr);
+    }
+    // Count actual initialization of the private SDK. A plain import of
+    // chromium must not pay for any of the schema constructors.
+    const init = "function instafyInitMcp() {";
+    const text = fs.readFileSync(utils, "utf8");
+    assert.ok(text.includes(init));
+    // Count calls inside the original CommonJS factories so we also catch
+    // eager imports through Playwright's own consumers.
+    const tools = [
+      "yaml/dist/index.js", "json5/lib/index.js", "source-map-support/source-map-support.js",
+      "enquirer/index.js", "chokidar/index.js",
+    ];
+    let marked = text.replace(init, init + " ++globalThis.schemaLoads;");
+    const lines = text.split("\n");
+    for (const tool of tools) {
+      const entry = lines.find((line) => line.startsWith(`  "node_modules/${tool}"(`));
+      assert.ok(entry, tool);
+      marked = marked.replace(entry, entry + ` globalThis.toolLoads.push("${tool}");`);
+    }
+    fs.writeFileSync(utils, marked);
+    const check = spawnSync(process.execPath, ["-e", `
+      const assert = require("node:assert/strict");
+      globalThis.schemaLoads = 0;
+      globalThis.toolLoads = [];
+      const { chromium } = require("playwright");
+      assert.equal(typeof chromium.connectOverCDP, "function");
+      assert.equal(globalThis.schemaLoads, 0);
+      assert.deepEqual(globalThis.toolLoads, []);
+      const bundle = require("playwright-core/lib/coreBundle");
+      assert.equal(typeof bundle.libCli.decorateProgram, "function");
+      assert.ok(bundle.tools.browserTools.length);
+      const utils = require("playwright-core/lib/utilsBundle");
+      const original = require("node:module").createRequire(process.argv[1]);
+      const types = object => Object.entries(object).map(([name, value]) => [name, typeof value]);
+      assert.deepEqual(types(utils), types(original("playwright-core/lib/utilsBundle")));
+      const stock = original("playwright-core/lib/coreBundle");
+      assert.deepEqual(types(bundle.tools), types(stock.tools));
+      const schemas = (tools, z) => tools.browserTools.map(({ schema }) => ({
+        ...schema, inputSchema: z.toJSONSchema(schema.inputSchema, { io: "input", unrepresentable: "any" }),
+      }));
+      assert.deepEqual(schemas(bundle.tools, utils.z), schemas(stock.tools, original("playwright-core/lib/utilsBundle").z));
+      assert.equal(utils.ListToolsRequestSchema.safeParse({method: "tools/list"}).success, true);
+      assert.equal(utils.ListToolsRequestSchema.safeParse({method: "invalid"}).success, false);
+      assert.equal(globalThis.schemaLoads, 1);
+      assert.deepEqual(globalThis.toolLoads.sort(), ${JSON.stringify(tools.sort())});
+      assert.equal(utils.yaml, utils.yaml);
+      assert.equal(utils.yaml.parse("value: 12").value, 12);
+      assert.equal(utils.json5.parse("{value: 12,}").value, 12);
+      assert.equal(typeof utils.chokidar.watch, "function");
+      assert.equal(typeof utils.sourceMapSupport.install, "function");
+      assert.equal(typeof utils.enquirer.prompt, "function");
+    `, fromTest.resolve("playwright")], { cwd: path.join(root, "playwright"), encoding: "utf8" });
+    assert.equal(check.status, 0, check.stderr);
+    // Even the same version with different bytes must not be rewritten.
+    const altered = install(root, path.join(dir, "second/node_modules"));
+    assert.notEqual(altered.status, 0);
+    assert.match(altered.stderr, /Unexpected Playwright coreBundle/u);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the image installer leaves other Playwright versions intact and rejects external core modules", () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "instafy-alternate-playwright-")));
+  const source = path.join(dir, "source");
+  const pkg = path.join(source, "playwright");
+  const core = path.join(pkg, "node_modules/playwright-core");
+  const install = (name) => spawnSync(process.execPath, [
+    path.join(repositoryRoot, "docker/runtime/install-browser-playwright.cjs"), source,
+    path.join(dir, name, "node_modules"),
+  ], { encoding: "utf8" });
+  try {
+    fs.mkdirSync(core, { recursive: true });
+    fs.writeFileSync(path.join(pkg, "index.js"), 'module.exports = require("playwright-core");');
+    fs.writeFileSync(path.join(core, "package.json"), '{"version":"2.0.0"}');
+    const api = "module.exports = {chromium: {connectOverCDP() {}}};";
+    fs.writeFileSync(path.join(core, "index.js"), api);
+    const stock = install("stock");
+    assert.equal(stock.status, 0, stock.stderr);
+    assert.equal(fs.readFileSync(path.join(dir, "stock/node_modules/playwright/node_modules/playwright-core/index.js"), "utf8"), api);
+
+    const external = path.join(dir, "external");
+    fs.renameSync(core, external);
+    fs.symlinkSync(external, core, "dir");
+    const escape = install("escape");
+    assert.notEqual(escape.status, 0);
+    assert.match(escape.stderr, /Playwright resolved outside the browser host/u);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("runtime startup uses the image's Playwright root and falls back to npm for other layouts", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-runtime-modules-"));
   try {
     const root = path.join(dir, "node_modules");
     const record = path.join(dir, "root");
+    const host = path.join(dir, "host/node_modules");
     const called = path.join(dir, "called");
     fs.mkdirSync(path.join(root, "playwright"), { recursive: true });
     fs.writeFileSync(path.join(root, "playwright/package.json"), "{}");
@@ -1299,8 +1456,9 @@ test("runtime startup uses the image's Playwright root and falls back to npm for
     assert.ok(end > 0);
     const script = entrypoint.slice(0, end)
       .replace("/usr/local/share/instafy-global-node-modules", record)
+      .replace("/opt/instafy/browser-host/node_modules", host)
       + 'printf "%s\\n" "$NODE_PATH" "${INSTAFY_SHARED_BROWSER_TRUSTED_NODE_MODULES_ROOT:-}" "${INSTAFY_SHARED_BROWSER_PLAYWRIGHT_PATH:-}"';
-    const run = (expected, probe, extra = {}, command = "") => {
+    const run = (expected, probe, extra = {}, command = "", controller = expected) => {
       fs.rmSync(called, { force: true });
       const result = spawnSync("bash", ["-c", script, "entrypoint", command], {
         encoding: "utf8",
@@ -1314,12 +1472,15 @@ test("runtime startup uses the image's Playwright root and falls back to npm for
       assert.equal(result.status, 0, result.stderr);
       assert.equal(fs.existsSync(called), probe);
       assert.equal(result.stdout, expected
-        ? `/existing:${expected}\n${expected}\n${expected}/playwright\n`
+        ? `/existing:${expected}\n${controller}\n${controller}/playwright\n`
         : "/existing\n\n\n");
     };
     run("/custom/node_modules", true);
     fs.writeFileSync(record, `${root}\n`);
     run(root, false);
+    fs.mkdirSync(path.join(host, "playwright"), { recursive: true });
+    fs.writeFileSync(path.join(host, "playwright/package.json"), "{}");
+    run(root, false, {}, "", host);
     run("", false, {}, "start-browser-host");
     run("/custom/node_modules", true, { npm_config_prefix: "/custom" });
     fs.rmSync(path.join(root, "playwright/package.json"));

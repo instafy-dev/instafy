@@ -181,7 +181,7 @@ export function useChatBrowserSessionState({
     }
   }, [browserSessionOpen, browserSessionRuntimeId, browserViewClosed, exactBrowserRuntimeId, browserSessionStateHydrated, browserSessionStateStorageKey]);
 
-  const resolvedBrowserRuntimeId = browserSessionRuntimeId ?? null;
+  const resolvedBrowserRuntimeId = browserSessionStateHydrated ? browserSessionRuntimeId : null;
   const preferredBrowserRuntimeId =
     resolvedBrowserRuntimeId ?? effectiveRuntimeId ?? preferredRuntimeId ?? null;
   // A browser that is not open but still has a machine keeps its tab, which
@@ -367,7 +367,7 @@ export function useChatBrowserSessionState({
     browserSessionStateHydrated: Boolean(browserSessionStateStorageKey) && browserSessionStateHydrated &&
       browserSessionStateLoadedKeyRef.current === browserSessionStateStorageKey &&
       browserSessionStateScopeKeyRef.current === browserSessionStateStorageKey,
-    exactBrowserRuntimeId,
+    exactBrowserRuntimeId: browserSessionStateHydrated ? exactBrowserRuntimeId : null,
     browserSessionOpenedInPage: browserSessionOpen &&
       openedInPageKey !== null && openedInPageKey === browserSessionStateStorageKey,
     browserSessionExpandRequestToken,

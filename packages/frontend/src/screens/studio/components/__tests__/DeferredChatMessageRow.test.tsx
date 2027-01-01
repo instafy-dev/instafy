@@ -3,6 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { KeyboardTurnContext } from "../../../useStudioViewportState";
 import type { ChatMessage } from "../../types";
 import { DeferredChatMessageRow, DeferredChatRows } from "../DeferredChatMessageRow";
 
@@ -108,8 +109,8 @@ describe("DeferredChatMessageRow", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  async function render(options: { eligible?: boolean; eager?: boolean; targeted?: boolean; layoutKey?: string; messageCount?: number } = {}) {
-    await act(async () => root.render(
+  async function render(options: { eligible?: boolean; eager?: boolean; targeted?: boolean; layoutKey?: string; messageCount?: number; turning?: boolean } = {}) {
+    const transcript = (
       <div data-testid="chat-message-scroll">
         <DeferredChatRows messageCount={options.messageCount ?? 400}>
           {messages.map((message) => <DeferredChatMessageRow
@@ -126,7 +127,10 @@ describe("DeferredChatMessageRow", () => {
             </article>
           </DeferredChatMessageRow>)}
         </DeferredChatRows>
-      </div>,
+      </div>
+    );
+    await act(async () => root.render(
+      <KeyboardTurnContext.Provider value={!!options.turning}>{transcript}</KeyboardTurnContext.Provider>,
     ));
   }
 
@@ -189,8 +193,13 @@ describe("DeferredChatMessageRow", () => {
     await render();
     await intersection(false);
     const scroller = container.querySelector<HTMLElement>('[data-testid="chat-message-scroll"]')!;
-    rows()[0].getBoundingClientRect = () => rect(rowWidth, rowHeight, -500);
-    const destination = rows()[1];
+    for (const row of rows()) row.getBoundingClientRect = () => rect(rowWidth, rowHeight, -500);
+    const destination = rows()[2];
+    // The last message wraps onto more lines after the sidebar opens.
+    Object.defineProperties(scroller, {
+      clientHeight: { value: 700 },
+      scrollHeight: { get: () => destination.dataset.chatRowDeferred ? 3_700 : 3_820 },
+    });
     destination.getBoundingClientRect = () => rect(rowWidth, rowHeight, 280);
 
     await act(async () => {
@@ -201,6 +210,7 @@ describe("DeferredChatMessageRow", () => {
       scroller.scrollTop = 3_000;
       scroller.dispatchEvent(new Event("scroll"));
       expect(destination.querySelector("[data-body]")).not.toBeNull();
+      expect(scroller.scrollTop).toBe(3_120);
       expect(container.querySelectorAll("[data-body]")).toHaveLength(1);
     });
   });
@@ -337,23 +347,92 @@ describe("DeferredChatMessageRow", () => {
     expect(container.querySelectorAll("[data-body]")).toHaveLength(3);
   });
 
-  it("reveals and remeasures a warm transcript when the chat column width changes", async () => {
+  it("keeps offscreen bodies deferred on a sidebar resize and remeasures them as they return", async () => {
     await render();
     await intersection(false);
+    geometryEvents.length = 0;
     rowWidth = 400;
     rowHeight = 220;
     await resize();
+    await animationFrame();
 
-    expect(container.querySelectorAll("[data-body]")).toHaveLength(3);
-    // Revealing the bodies changes each observed row's height from 120 to 220.
-    // A real ResizeObserver delivers that layout change in its next batch.
+    expect(geometryEvents).toEqual([]);
+    expect(container.querySelectorAll("[data-body]")).toHaveLength(0);
+    const [returning] = rows();
+    await intersection(true, [returning]);
+    expect(returning.querySelector("[data-body]")).not.toBeNull();
+    expect(returning.style.height).toBe("");
+
+    // The resized body now measures 220px. Unvisited rows keep their estimates.
     await resize();
     await intersection(false);
-    expect(rows().map((row) => row.style.height)).toEqual(["220px", "220px", "220px"]);
+    expect(rows().map((row) => row.style.height)).toEqual(["220px", "120px", "120px"]);
+  });
 
-    await act(async () => root.render(null));
+  it.each([true, false])("checks an early iOS column resize on the next frame (keyboard turn: %s)", async turning => {
+    const { Capacitor } = await import("@capacitor/core");
+    vi.spyOn(Capacitor, "getPlatform").mockReturnValue("ios");
+    vi.spyOn(window, "innerWidth", "get").mockReturnValue(874);
+    rowWidth = 750;
     await render();
-    expect(rows().map((row) => row.style.height)).toEqual(["220px", "220px", "220px"]);
+    await intersection(false);
+    await animationFrame();
+
+    // Several layout changes can arrive before WebKit reports the new phone width.
+    geometryEvents.length = 0;
+    rowWidth = 480;
+    await resize();
+    await render();
+    rowWidth = 402;
+    rowHeight = 220;
+    await resize();
+    expect(geometryEvents).toEqual([]);
+    expect(container.querySelectorAll("[data-body]")).toHaveLength(0);
+    expect(animationFrames.size).toBe(1);
+    if (turning) await render({ turning });
+    await animationFrame();
+    if (turning) {
+      expect(container.querySelectorAll("[data-body]")).toHaveLength(0);
+      vi.spyOn(window, "innerWidth", "get").mockReturnValue(402);
+      await render();
+    }
+    expect(container.querySelectorAll("[data-body]")).toHaveLength(3);
+    await resize();
+    await animationFrame();
+    expect(rows().map(row => row.style.height)).toEqual(["220px", "220px", "220px"]);
+  });
+
+  it("keeps offscreen heights through a keyboard turn, showing any row that enters view", async () => {
+    const { Capacitor } = await import("@capacitor/core");
+    vi.spyOn(Capacitor, "getPlatform").mockReturnValue("ios");
+    await render();
+    await intersection(false);
+    await animationFrame();
+    await render({ turning: true });
+    vi.spyOn(window, "innerWidth", "get").mockReturnValue(874);
+    rowWidth = 750;
+    rowHeight = 90;
+    await act(async () => window.dispatchEvent(new Event("resize")));
+    expect(container.querySelectorAll("[data-body]")).toHaveLength(0);
+    await resize();
+    await render({ turning: true });
+    await intersection(true, [rows()[0]]);
+    expect(rows().map(row => row.style.height)).toEqual(["", "120px", "120px"]);
+    expect(container.querySelectorAll("[data-body]")).toHaveLength(1);
+    await render();
+    expect(container.querySelectorAll("[data-body]")).toHaveLength(3);
+    await resize();
+    await intersection(false);
+    await animationFrame();
+    expect(rows().map(row => row.style.height)).toEqual(["90px", "90px", "90px"]);
+
+    // The return turn can commit before either observer reports a change.
+    vi.spyOn(window, "innerWidth", "get").mockReturnValue(1_280);
+    rowWidth = 640;
+    rowHeight = 120;
+    geometryEvents.length = 0;
+    await render();
+    expect(geometryEvents).toEqual(messages.map(message => `measure:${message.id}`));
   });
 
   it("discards a reserved iOS row height if the phone turns before it detaches", async () => {

@@ -11,6 +11,7 @@ import {
 import { findPromptSentFromThisPageForRun } from "../../../conversations/sentPromptRegistry";
 import type { ChatMessage } from "../types";
 import { getMessageType } from "./chatMessageMetadata";
+import { isLetOctoContinuePrompt } from "./useBrowserHumanInput";
 import {
   BROWSER_AUTO_START_COPY,
   browserAutoStartAddressesSeen,
@@ -57,6 +58,7 @@ import type { SharedBrowserHostRefresh } from "./useSharedBrowserHostSnapshot";
 
 /** How a continuation is shown and recorded. */
 export type BrowserTaskExtras = {
+  guide?: { guidedSetupUrl: string };
   assertGuideCurrent?: BrowserGuideGuard;
   /**
    * What the chat shows in place of the task: a one-line notice. A message
@@ -365,6 +367,12 @@ function autoStartStillApplies(current: Options, key: string): boolean {
   return unansweredCard(current.messages, key) !== null;
 }
 
+function isCredentialRequest(message: ChatMessage) {
+  if (message.role !== "assistant") return false;
+  const type = getMessageType(message);
+  return type === "secret_request" || type === "integration_request";
+}
+
 function unansweredCard(messages: ChatMessage[], key: string): ChatMessage | null {
   const index = messages.findIndex((message) =>
     browserRequestKey(message) === key && browserRequestFromMessage(message) !== null);
@@ -456,6 +464,13 @@ export function useChatBrowserRequest(options: Options) {
     openedAt.current = Date.now();
   }
   const pending = useRef<PendingRequest | null>(null);
+  // Only a live press can arm a walkthrough. Never reconstruct consent from history.
+  const [personalGuide, setPersonalGuide] = useState<{
+    epoch: number; jobId: string; url: string; agent?: string;
+  } | null>(null);
+  useEffect(() => {
+    if (!options.open || options.transport !== "personal" || !options.canWrite) setPersonalGuide(null);
+  }, [options.open, options.transport, options.canWrite]);
   const cancelPendingGuide = useCallback((jobId?: string) => {
     const active = pending.current;
     if (active?.guideKey && (jobId === undefined || active.guideKey === `job:${jobId}`)) active.choice = "cancel";
@@ -527,7 +542,9 @@ export function useChatBrowserRequest(options: Options) {
     const tabsReadSince = autoStarted && transport === "shared" && !isAppForeground() ? startedAtMs : null;
     // Keep the original press, never a saved task to replay on a later open.
     // Retry of an already dispatched prompt has its own continuation rules.
-    const guideKey = pressed && request.credentialSetup && !extraMetadata ? key : null;
+    const guideKey = !autoStarted && request.credentialSetup && !extraMetadata ? key : null;
+    const setupUrl = guideKey && transport === "personal" && key.startsWith("job:") &&
+      window.instafyDesktop?.personalBrowserSetPrivateEntry ? request.setupUrl : undefined;
     const active: PendingRequest = { guideKey, tabsReadSince };
     const original = guideKey ? unansweredCard(captured.messages, key) : null;
     const originalAgent = original ? messageAgentHandle(original) : "";
@@ -537,9 +554,10 @@ export function useChatBrowserRequest(options: Options) {
     const assertGuideCurrent: BrowserGuideGuard = () => {
       const current = latest.current;
       if (active.choice === "cancel" || generation.current !== epoch || !current.canWrite || !current.ready ||
-          !current.open || current.transport !== transport || current.sharedUnavailable ||
+          !current.open || current.transport !== transport ||
           current.agentHandle !== captured.agentHandle || current.auto?.chatClientSessionId !== captured.auto?.chatClientSessionId ||
-          current.auto?.heldByOther || current.sharedHost?.heldByOther || current.auto?.presence?.remoteController) {
+          (transport === "shared" && (current.sharedUnavailable || current.auto?.heldByOther ||
+            current.sharedHost?.heldByOther || current.auto?.presence?.remoteController))) {
         throw new BrowserRequestDropped();
       }
       if (current.messages === checkedMessages) return;
@@ -675,6 +693,7 @@ export function useChatBrowserRequest(options: Options) {
           if (goesOn && !followUp) throw new BrowserRequestDropped();
           const sent = await sending.continueTask(transport, browserRequestContinuation(request), {
             ...(guideKey ? { assertGuideCurrent } : {}),
+            ...(setupUrl ? { guide: { guidedSetupUrl: setupUrl } } : {}),
             // The chat keeps the continuation as this one line; what it sends
             // is the task. A message Octo sent straight to the browser has the
             // person's own words as its task: shown as those words, the
@@ -700,6 +719,9 @@ export function useChatBrowserRequest(options: Options) {
             ...(followUp ? { tab: followUp.tab } : {}),
           });
           if (!sent) throw new Error("The browser task was not sent. You can retry from its message.");
+          if (setupUrl && generation.current === epoch) {
+            setPersonalGuide({ epoch, jobId: key.slice(4), url: setupUrl, agent: captured.agentHandle });
+          }
           return;
         }
         if (transport === "shared" && activated && !waitingForChoice) {
@@ -845,6 +867,23 @@ export function useChatBrowserRequest(options: Options) {
     while (index >= 0 && !browserRequestFromMessage(options.messages[index]!)) index -= 1;
     return index;
   }, [options.messages]);
+  const guide = useMemo(() => {
+    if (!personalGuide || newestCardIndex < 0 || !options.canWrite || personalGuide.agent !== options.agentHandle) return null;
+    const card = options.messages[newestCardIndex]!;
+    if (browserRequestJobId(card) !== personalGuide.jobId || browserRequestFromMessage(card)?.setupUrl !== personalGuide.url) return null;
+    // A different user turn ends the walkthrough. The one continuation after
+    // sign-in belongs to this task, but cannot arm another automatic step.
+    const later = options.messages.slice(newestCardIndex + 1);
+    // A follow-up job can supersede the form without a new browser card.
+    // Leave its new request in chat. The original press belongs to its own job.
+    if (later.some(m => isCredentialRequest(m) && browserRequestJobId(m) !== personalGuide.jobId)) return null;
+    const prompts = later.filter(m => m.role === "user");
+    if (!options.auto?.currentUserId || !prompts[0] || readBrowserRequestOf(prompts[0]) !== browserRequestKey(card) ||
+        prompts.some(m => m.authorId !== options.auto?.currentUserId || isUnsentBrowserRequestNotice(m)) ||
+        prompts.slice(1).some(m => !isLetOctoContinuePrompt(m))) return null;
+    const requests = options.messages.filter(m => isCredentialRequest(m) && browserRequestJobId(m) === personalGuide.jobId);
+    return requests.length ? { ...personalGuide, requests, firstStep: prompts.length === 1 } : null;
+  }, [newestCardIndex, options.agentHandle, options.auto?.currentUserId, options.canWrite, options.messages, personalGuide]);
   const autoEnabled = Boolean(options.auto);
   const autoRevision = options.auto?.revision ?? "";
   const activeRunIdsKey = options.auto ? [...options.auto.activeRunIds].sort().join(",") : "";
@@ -931,11 +970,8 @@ export function useChatBrowserRequest(options: Options) {
     }
     // Older workers sent a separate browser card without the explicit
     // wait flag. A matching credential form still requires a choice.
-    if (request.credentialSetup || current.messages.some(entry => {
-      if (entry.role !== "assistant" || browserRequestJobId(entry) !== jobId) return false;
-      const type = getMessageType(entry);
-      return type === "secret_request" || type === "integration_request";
-    })) {
+    if (request.credentialSetup || current.messages.some(entry =>
+      isCredentialRequest(entry) && browserRequestJobId(entry) === jobId)) {
       leave(null);
       return DECIDED;
     }
@@ -1065,5 +1101,8 @@ export function useChatBrowserRequest(options: Options) {
     return sameCardState(shown.get(draftHold.key), held) ? shown : new Map(shown).set(draftHold.key, held);
   }, [cardStates, draftHold, opensSoon]);
 
-  return { cardStates: shownCardStates, retryContinuation, autoWaiting, onSameSpaceLimit, cancelPendingGuide };
+  return {
+    cardStates: shownCardStates, retryContinuation, autoWaiting, onSameSpaceLimit, cancelPendingGuide,
+    personalGuide: guide && generation.current === guide.epoch ? guide : null,
+  };
 }

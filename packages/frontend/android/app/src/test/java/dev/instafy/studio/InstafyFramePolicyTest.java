@@ -65,4 +65,36 @@ public class InstafyFramePolicyTest {
             assertFalse(String.valueOf(type), InstafyFramePolicy.headersFor(type, null).containsKey("Content-Security-Policy"));
         }
     }
+
+    @Test
+    public void onlyTheAppsOwnPageShowsDialogs() {
+        String app = "https://localhost";
+        for (String page : new String[] {
+            "https://localhost", "https://localhost/", "https://localhost/chats/1?a=b#c", "HTTPS://LOCALHOST/", "https://localhost:443/",
+            "https://user@localhost/",
+            // As the web view writes them: characters that java.net.URI refuses stay as they are.
+            "https://localhost/studio?ref=a|b", "https://localhost/?q={x}&r=a^b&s=`t`&u=100%", "https://localhost/#a|b#c",
+            "https://localhost/studio/a[1]",
+        }) {
+            assertTrue(page, InstafyFramePolicy.mayShowDialog(app, page));
+        }
+        for (String page : new String[] {
+            "http://localhost/", "https://localhost:8443/", "https://localhost.example.com/", "https://example.com/",
+            "https://localhost@example.com/", "about:blank", "about:srcdoc", "blob:https://localhost/0b6fa3c4",
+            "data:text/html,<p>Hi</p>", "data:,https://localhost/", "//localhost/", "localhost", "https:///", "", null,
+        }) {
+            assertFalse(String.valueOf(page), InstafyFramePolicy.mayShowDialog(app, page));
+        }
+    }
+
+    @Test
+    public void aDevelopmentServerIsTheAppsOwnPage() {
+        assertTrue(InstafyFramePolicy.mayShowDialog("http://10.0.2.2:5173/", "http://10.0.2.2:5173/chats"));
+        assertFalse(InstafyFramePolicy.mayShowDialog("http://10.0.2.2:5173/", "http://10.0.2.2:5174/"));
+        assertFalse(InstafyFramePolicy.mayShowDialog("http://10.0.2.2:5173/", "https://10.0.2.2:5173/"));
+        assertTrue(InstafyFramePolicy.mayShowDialog("http://dev_box.local:5173", "http://dev_box.local:5173/"));
+        assertTrue(InstafyFramePolicy.mayShowDialog("http://[::1]:5173/", "http://[::1]:5173/chats"));
+        assertFalse(InstafyFramePolicy.mayShowDialog("http://[::1]:5173/", "http://[::1]/"));
+        assertFalse(InstafyFramePolicy.mayShowDialog(null, "https://localhost/"));
+    }
 }

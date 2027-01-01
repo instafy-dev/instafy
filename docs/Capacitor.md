@@ -54,6 +54,8 @@ Only the app's own page uses the phone apps' native side: the web view's main fr
 app serves Studio from (`capacitor://localhost` on iOS, `https://localhost` on Android, or a development
 build's server). Capacitor answers plugin calls only from there (8.7 and later), and so do the iOS
 shell's own handlers (voice input, the audio session, the screen) and its camera and microphone answer.
+On both phones the page's alert, confirm and prompt dialogs show only for it too; a page in a frame
+gets the answer of a dialog nobody saw (confirm false).
 A page Studio shows in a frame, such as a site preview, a page preview or a provider's panel, gets
 nothing from the native side, and the app's own pages are never shown in a frame. What a frame opens
 reaches the system only as a web address, mail, a call or a message, never as another app's link or one
@@ -61,9 +63,11 @@ of Instafy's own; on Android mail, a call or a message only after a tap. As in a
 claims a web address may open it. Every frame Studio shows is sandboxed without `allow-top-navigation`,
 so none can move the app's own page.
 
-The rules are in `ios/App/App/InstafyOwnPage.swift` (tests: `AppUITests/InstafyOwnPageTests.swift`) and
+The rules are in `ios/App/App/InstafyOwnPage.swift` (tests: `AppUITests/InstafyOwnPageTests.swift`, and
+`AppUITests/InstafyPageDialogTests.swift` for the dialogs) and
 `android/app/src/main/java/dev/instafy/studio/InstafyFramePolicy.java` (tests:
-`InstafyFramePolicyTest.java`, `./gradlew :app:testDebugUnitTest`).
+`InstafyFramePolicyTest.java`, `./gradlew :app:testDebugUnitTest`, and `InstafyPageDialogTest.java` on a
+device or emulator for the dialogs).
 `src/native/__tests__/nativeOwnPage.test.ts` keeps them wired in and Studio's frames sandboxed. They
 reach people with new builds of the phone apps; an update of the web bundle can't change them.
 
@@ -300,10 +304,11 @@ cannot verify the phone's motion sensors.
 
 Studio's compact layouts keep Back and Forward together in the header, including
 Home, account settings and search results. Touch conversations put that pair in the header's
-More menu. The **Switch chats** icon in the composer and the conversation title
-open the same sheet without sending or clearing the draft. The **Recent chats**
-heading opens the current space's full history. Home, team, space and Search
-stay above the bottom safe area while chats scroll. Check that dragging the
+More menu. The conversation title and **Recent** below the composer open the same
+sheet without sending or clearing the draft. The **Recent chats** heading opens
+the current space's full history. **Space chats** switches the list in place and
+shows the space picker. Home, Recent and Space chats stay above the bottom
+safe area while chats scroll. Check that dragging the
 handle up shows more chats when available, dragging down closes the sheet, and
 neither gesture opens a chat. The native app uses one login.
 Unavailable history directions are dimmed and
@@ -318,13 +323,13 @@ for registered dismissible surfaces; the sidebar is lower priority than its nati
 When no registered surface remains, Capacitor's normal Back behavior is restored. Physical checks
 must separately verify keyboard dismissal, drill-in dismissal and underlying route navigation.
 
-Only Home, Chats history and Spaces overviews have a bottom destination bar; conversations,
-job threads, editors and settings details do not, even with the keyboard closed. The touch
-composer's Chats control remains in its writing row with the keyboard open; no second row is added.
-In a compact touch chat, scrolling toward earlier messages hides the empty composer.
-Scroll toward newer messages or return to the bottom to bring it back. A draft, focused
-editor or view selector keeps it visible. The jump to new messages stays above the
-home indicator and the last reply stays clear of the returning composer.
+The overview bar offers Home, Chats and Spaces. Touch conversations have their
+own shortcuts below the input. Focusing the input hides the shortcuts. Scrolling
+toward earlier messages hides the shortcuts first, then the empty composer.
+Scroll toward newer messages, tap the transcript or return to the bottom to
+bring the controls back. A draft, focused editor or view selector keeps the
+composer visible. The jump to new messages stays above the home indicator
+and the last reply stays clear of the returning composer.
 When the software keyboard leaves a touch conversation less than 240px of visible height,
 the org/space header yields so the conversation header and composer do not overlap. It returns
 when the keyboard closes or the viewport has enough room again.
@@ -339,18 +344,31 @@ plugin with native viewport resizing and requires an updated native binary. Olde
 shells and Safari keep their system behavior; Android's keyboard policy is unchanged.
 
 On iPhone, Studio responds to Capacitor's `keyboardWillShow` and `keyboardWillHide`
-window events so the composer moves as the animation starts. Studio drops the bottom
+window events. In chat, the transcript and draft move together as the keys open or
+close. In portrait, tapping the editor starts the motion before the resize event
+so the first keyboard frame clears Send. This requires an updated iPhone build
+and skips attached hardware keyboards. Reduce Motion skips both stages. Studio drops the bottom
 safe-area inset while the keyboard covers the home indicator and restores it on dismissal.
-The native web view paints the area behind the closing keyboard with Studio's canvas
-color for the device's appearance. That color change requires a new app binary and
-does not follow a separate in-app appearance override.
+In a chat, the page background matches the panel behind the composer. Capacitor
+copies it to the window when the keyboard opens. The iPhone shell uses that
+same color while the web view grows on dismissal, including when the app
+appearance differs from the device. This needs a new iOS build.
+
+When an iPhone turns to landscape with the keyboard open, the native shell briefly
+fits the outgoing portrait view above the moving keyboard while WebKit reflows
+long chats. On return, the shell briefly fits the wide content inside the narrowing
+view until WebKit paints the portrait chat. Studio reveals the header as space opens
+above the draft. Both native animations require a new iOS build and leave the
+keyboard resize policy unchanged.
 
 Login keeps the document as its only scroll owner and respects the shared native safe-area insets.
-On Android, a shared fixed backdrop paints the top status area using the page canvas, so scrolling
-content cannot show through the transparent system bar. It uses the existing top inset without
-adding layout padding or another scroller, sits below modal scrims, and disappears when the native
-top inset is zero. Browser and iOS status-area behavior is unchanged.
-Its spacing follows the visible viewport,
+The iOS bridge overrides the shared StatusBar setting before the first layout so the web view
+extends behind the status bar. This requires a new native build. CSS reserves the top inset
+so the header stays clear of the clock as the phone turns. Android keeps its existing setting.
+On iOS and Android, a fixed backdrop paints the status area using the page canvas so scrolling
+content cannot show through the system bar. It uses the existing top inset without adding
+layout padding or another scroller, sits below modal scrims and disappears when the inset is zero.
+Login spacing follows the visible viewport,
 so a software keyboard or short landscape window leaves less room for the logo and gaps without
 hiding sign-in choices. Focused email, password and verification-code fields retain their DOM nodes
 and drafts; the page reveals the field and its submit action together when they fit. Very short
@@ -359,8 +377,8 @@ Visual-only keyboard resizing adds temporary bottom scroll range, removed when t
 Touch fields retain 16px text in portrait and landscape. Verify errors, password confirmation and
 keyboard dismissal on the native candidate as well as the simulated viewport fixture.
 
-The compact navigation drawer opens from the fixed sidebar button at the far left of the header;
-its labeled tools and account controls scroll with the list in short landscape windows.
+The sidebar button at the far left of the header opens the current space's chats
+and tools. In short landscape windows the tools and account scroll with the list.
 The conversation title opens the chat sheet separately. An overview's bar
 yields to a resized software keyboard.
 The viewport observer leaves the native keyboard's resize and accessory settings unchanged.
@@ -370,8 +388,8 @@ with scrolling. Its search stays mounted beside Close; section switching and For
 while the software keyboard is open so short landscape viewports can still show results.
 Verify portrait/landscape, actual input, first-Back keyboard dismissal, second-Back picker dismissal,
 retained composer draft/focus and its own home-indicator inset on each native platform. Verify
-that chat has no destination bar before/during/after typing and that all three overview screens
-share the same destinations. Browser viewport
+that the chat shortcuts hide during typing and return on keyboard dismissal. Check
+that all three overview screens share the same destinations. Browser viewport
 simulation cannot replace those checks or establish physical one-hand comfort.
 
 Focused phone tasks use the shared `MobileFocusDialog` surface: a single header with Back
@@ -408,7 +426,8 @@ not the keyboard or the message-send behavior.
 
 The mobile sidebar fills the available web view and keeps its controls inside
 the safe area. On iOS the status bar keeps its normal inset and theme color so
-the chat stays in place when the drawer opens or closes. On iPhone, toggle
+the chat stays in place while the sidebar slides in from the left or back
+out. Reduce Motion skips the slide and backdrop fade. On iPhone, toggle
 navigation in both orientations and after returning from a native screen.
 Check for movement under the drawer and around the home indicator.
 

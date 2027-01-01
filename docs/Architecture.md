@@ -255,7 +255,8 @@ When a lease advertises `connectedChatReferences`, a reply can cite a connected
 chat with `[[conversation:<conversationId>]]`. The controller supplies the title.
 Paged connected reads can return `[[conversation:~<base64url>]]` to copy into
 a reply. The target encodes all 16 UUID bytes without padding. A compact target
-takes no label or project. It undergoes the same access checks as a full UUID.
+can include a title but no project ID. The controller checks the title and
+access exactly as it does for a full UUID and supplies the displayed title.
 Existing `[[conversation:<conversationId>|<title>]]` references still work.
 The runtime pauses draft previews before the reference. Before publication, the
 controller resolves up to 64 references in a batch. It checks local IDs against

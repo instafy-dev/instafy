@@ -162,13 +162,6 @@ async function syncDesktopUpdaterState() {
     const previous = readStoredDesktopUpdaterSnapshot();
     const current = normalizeSnapshot(status);
     publishDesktopUpdaterSnapshot(current);
-    // The old shell couldn't offer this choice before it installed the new
-    // one. The new shell owns the answer, even if Studio storage is cleared.
-    if (status.isEnabled && previous && previous.currentVersion !== current.currentVersion) {
-      void window.instafyDesktop?.desktopUpdaterOfferAutomatic?.().catch(() => {
-        console.warn("[desktop-updates] could not offer automatic updates");
-      });
-    }
     await emitTransitionEvents({ deviceId, previous, current, status });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

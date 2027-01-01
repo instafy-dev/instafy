@@ -76,10 +76,21 @@ pub(super) async fn check(
         (RETRY): {"usage": extract_turn_usage_from_artifacts(artifacts)},
         "prompt_text": format!("{prompt}\nThe previous attempt missed the connected spaces. Start with `instafy conversation list --connected --json` and review the results before deciding.")
     });
-    crate::runtime::requeue_failed_job(tx, project, job, REASON, &changes)
-        .await
-        .map_err(|e| internal_error(format!("retry incomplete review: {e}")))?;
-    Ok(Coverage::Requeued)
+    let retried = crate::runtime::requeue_failed_job(
+        tx,
+        project,
+        job,
+        row.get("credential_id"),
+        REASON,
+        &changes,
+    )
+    .await
+    .map_err(|e| internal_error(format!("retry incomplete review: {e}")))?;
+    Ok(if retried {
+        Coverage::Requeued
+    } else {
+        Coverage::Incomplete
+    })
 }
 
 pub(super) fn total_usage(payload: &Value, current: Option<TurnUsage>) -> Option<TurnUsage> {

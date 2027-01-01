@@ -268,7 +268,10 @@ function normalizeControllerMetadata(
   const details = isRecord(normalized["details"]) ? { ...(normalized["details"] as Record<string, unknown>) } : null;
   const detailsEvent = details && isRecord(details["event"]) ? (details["event"] as Record<string, unknown>) : null;
 
-  if (details && messageType && !normalizeMessageTypeValue(details["messageType"]) && !normalizeMessageTypeValue(details["message_type"])) {
+  // The controller accepts both a wrapped and a bare { spaceAccess: true }.
+  // Keep the bare grant payload intact for the card's exact-shape check.
+  const bareSpaceRequest = messageType === "action_request" && details?.spaceAccess === true;
+  if (details && messageType && !bareSpaceRequest && !normalizeMessageTypeValue(details["messageType"]) && !normalizeMessageTypeValue(details["message_type"])) {
     details["messageType"] = messageType;
   }
 

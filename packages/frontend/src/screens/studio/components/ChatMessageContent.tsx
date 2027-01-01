@@ -1,3 +1,4 @@
+import { observeChatMotion } from "../../../components/observeChatMotion";
 import { openInCodePanel } from "./openInCodePanel";
 import { modelFormat } from "../../../ar/modelFile";
 import { ChatModelReference } from "./ChatModelReference";
@@ -1354,6 +1355,16 @@ function GitHubReferenceGlyph({ kind }: { kind: "pull" | "issue" }) {
 const headingTags = ["h1", "h2", "h3", "h4", "h5", "h6"] as const;
 const draftWords = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "word" }) : null;
 
+// The moving gradient can repaint on every frame even far below the
+// reader. Pause only the sweep. Word arrivals finish on their original
+// timeline so already received words never fade in again on return.
+function observeDraftTail(node: HTMLSpanElement | null) {
+  if (!node) return;
+  return observeChatMotion(node, (outside) => {
+    node.style.animationPlayState = outside ? "paused" : "";
+  });
+}
+
 // Walk back at most four words, even in scripts without spaces. Keep long
 // unbroken tokens still. Stable offsets let just the new words fade in.
 function DraftTail({ text }: { text: string }) {
@@ -1373,7 +1384,7 @@ function DraftTail({ text }: { text: string }) {
   return (
     <>
       {text.slice(0, start)}
-      <span className="chat-reply-tail">{words}</span>
+      <span ref={observeDraftTail} className="chat-reply-tail">{words}</span>
     </>
   );
 }
@@ -1391,6 +1402,26 @@ export type MessageContentProps = {
   projectId?: string | null;
   mentionableAgentHandles?: string[] | null;
 };
+
+// A new snapshot can change block boundaries (e.g. a pipe table or a
+// previously unfinished list). Always parse the blocks and the live tail.
+// Reuse only exact, completed inline strings under the same mention rules.
+// Keep a single draft's cache bounded even if a retry rewrites the answer.
+function createDraftTokenizer(handles: ReadonlySet<string>) {
+  const complete = new Map<string, ChatLineTokenChunk[]>();
+  let characters = 0;
+  return (line: string, endsDraft: boolean) => {
+    if (endsDraft) return tokenizeChatLine(line, handles, true);
+    const cached = complete.get(line);
+    if (cached) return cached;
+    const tokens = tokenizeChatLine(line, handles);
+    if (complete.size < 512 && characters + line.length <= 128 * 1024) {
+      complete.set(line, tokens);
+      characters += line.length;
+    }
+    return tokens;
+  };
+}
 
 type MessageNavigationActions = Pick<ReturnType<typeof useWorkspaceTabs>, "openConversationTab" | "openPanelTab" | "requestUrlPush"> &
   Pick<ReturnType<typeof useStatus>, "showStatus">;
@@ -1472,6 +1503,10 @@ const MessageContentBody = memo(function MessageContentBody({
     }
     return handles;
   }, [extraAgentHandles, mentionableAgentHandles]);
+  const tokenize = useMemo(() => isReplyDraft
+    ? createDraftTokenizer(agentMentionHandles)
+    : (line: string, endsDraft: boolean) => tokenizeChatLine(line, agentMentionHandles, endsDraft),
+  [agentMentionHandles, isReplyDraft]);
   const agentMentionClass = getAssistantMentionClass(resolveAssistantMentionToken(getDefaultAssistantMentionToken()));
   const { openConversationTab, openPanelTab, requestUrlPush, showStatus } = navigation;
   const workspaceFilePreviewCacheRef = useRef<Map<string, WorkspaceFilePreviewCacheEntry>>(new Map());
@@ -1530,13 +1565,13 @@ const MessageContentBody = memo(function MessageContentBody({
         // Never reinterpret a refused connected reference in the current space.
         return;
       }
-      const localConversationId = resolveConversationLocalId(conversationId)?.trim() ?? "";
       const exactMessageId = reference.kind === "message" ? reference.messageId?.trim() : null;
-      if (exactMessageId && openConversationMessage?.({ projectId, conversationControllerId: conversationId, messageId: exactMessageId })) {
+      if (openConversationMessage?.({ projectId, conversationControllerId: conversationId, messageId: exactMessageId || undefined })) {
         return;
       }
-      // A rejected source must not silently jump to the latest message in another scope.
-      if (!localConversationId || exactMessageId && openConversationMessage) {
+      // Only standalone renderers without a route owner use the tab fallback.
+      const localConversationId = !openConversationMessage && resolveConversationLocalId(conversationId)?.trim();
+      if (!localConversationId) {
         const referenceKindLabel =
           reference.kind === "conversation" ? "conversation" : reference.kind === "thread" ? "thread" : "message";
         const label =
@@ -1834,7 +1869,7 @@ const MessageContentBody = memo(function MessageContentBody({
   // punctuation, kept as a sibling outside the copyable code text.
   const renderInlineTokens = (
     line: string, keyPrefix: string,
-    { inQuote = false, endsDraft = false, groupSources = false, tokens = tokenizeChatLine(line, agentMentionHandles, endsDraft) } = {},
+    { inQuote = false, endsDraft = false, groupSources = false, tokens = tokenize(line, endsDraft) } = {},
   ): ReactNode[] => {
     const nodes: ReactNode[] = [];
     // A period after a bold word or a code span is its own text token.
@@ -2169,7 +2204,7 @@ const MessageContentBody = memo(function MessageContentBody({
 
         // A list of links delivered by the assistant can span soft breaks.
         // Keep ordinary prose, quotes, lists and punctuated references inline.
-        const tokens = tokenizeChatLine(block.line, agentMentionHandles, block === draftEnd);
+        const tokens = tokenize(block.line, block === draftEnd);
         if (block.kind === "paragraph" && isAssistantReply && !isOwnMessage) {
           const files = tokens.filter(token => token.type === "workspace-file");
           if (files.length && tokens.every(token => token.type === "workspace-file" ||

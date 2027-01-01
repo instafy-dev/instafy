@@ -380,6 +380,65 @@ describe("Studio viewport and software-keyboard state", () => {
     expect(frames.size).toBe(0);
   });
 
+  it("moves only a focused chat with the iPhone keyboard, including after blur", async () => {
+    capacitor.platform = "ios";
+    await render(); await focus();
+    container.className = "chat-composer-form";
+    const input = container.querySelector("input")!;
+    input.dataset.keyboardTap = "";
+    expect(state.keyboardMotion).toBeUndefined();
+    await keyboardWillShow(336);
+    expect(state.keyboardMotion).toBe("opening");
+    await act(async () => { window.dispatchEvent(new Event("keyboardDidShow")); });
+    await resize(464, 464);
+    expect(state.keyboardMotion).toBeUndefined();
+    expect(input.hasAttribute("data-keyboard-tap")).toBe(false);
+    input.blur();
+    await keyboardWillHide(); await resize(800, 800);
+    expect(state.keyboardMotion).toBe("closing");
+    // WebKit can briefly echo a keyboard-sized viewport after restoring.
+    await resize(470, 470);
+    expect(state.viewportHeightPx).toBe(800);
+    await resize(800, 800);
+    await act(async () => { window.dispatchEvent(new Event("keyboardDidHide")); });
+    expect(state.keyboardMotion).toBeUndefined();
+  });
+
+  it("starts iPhone dismissal when the draft hands focus to the transcript", async () => {
+    capacitor.platform = "ios";
+    container.className = "chat-composer-form";
+    await render(); await focus(); await keyboardWillShow(336); await resize(464, 464);
+    await act(async () => { window.dispatchEvent(new Event("keyboardDidShow")); });
+    const transcript = container.appendChild(document.createElement("div"));
+    transcript.className = "chat-transcript-scroll";
+    transcript.tabIndex = -1;
+    await act(async () => {
+      transcript.focus();
+      expect(state.keyboardMotion).toBe("closing");
+      expect(state.viewportHeightPx).toBe(800);
+    });
+    // A full-width resize can carry WebKit's old scale for one frame.
+    viewport.scale = 800 / 476;
+    await resize(476, 476);
+    expect(state.viewportHeightPx).toBe(800);
+    viewport.scale = 1;
+    // A queued native hide can arrive after the resize but before a stale echo.
+    await resize(800, 800); await keyboardWillHide(); await resize(470, 470);
+    expect(state.viewportHeightPx).toBe(800);
+    expect(document.activeElement).toBe(transcript);
+    expect(state.keyboardOpen).toBe(false);
+  });
+
+  it("reverses an opening before the web view shrinks and ignores late completion", async () => {
+    capacitor.platform = "ios";
+    container.className = "chat-composer-form";
+    await render(); await focus(); await keyboardWillShow(336);
+    await keyboardWillHide();
+    await act(async () => { window.dispatchEvent(new Event("keyboardDidShow")); });
+    expect(state.keyboardMotion).toBe("closing");
+    expect(state.viewportHeightPx).toBe(800);
+  });
+
   it("moves to an iPhone keyboard as it starts to open, before the app's web view shrinks", async () => {
     capacitor.platform = "ios";
     await render(); await focus();
@@ -416,6 +475,90 @@ describe("Studio viewport and software-keyboard state", () => {
     await keyboardWillShow(336); await resize(464, 464);
   };
 
+  it.each([[null, 100], [140, 100], [80, 80]])("aligns a portrait turn starting at %s with the iPhone keyboard", async (startTime, expected) => {
+    capacitor.platform = "ios";
+    vi.stubGlobal("screen", { orientation: { type: "landscape-primary", angle: 90 } });
+    vi.stubGlobal("innerWidth", 800);
+    viewport.width = 800;
+    await resize(400, 400);
+    await render(); await focus();
+    await keyboardWillShow(208); await resize(192, 192);
+
+    container.className = "studio-context-layout";
+    container.dataset.rotating = "return";
+    const workspace = document.createElement("div");
+    workspace.className = "studio-context-workspace";
+    const header = document.createElement("header");
+    workspace.append(header);
+    container.prepend(workspace);
+    const reveal = { animationName: "studio-return-header", startTime };
+    const other = { animationName: "fade", startTime: 170 };
+    let hidden = true;
+    Object.assign(header, { getAnimations: () => hidden ? [] : [other, reveal] });
+    const turn = { animationName: "studio-keyboard-turn", startTime };
+    const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+    Object.assign(container, { getAnimations: () => {
+      clock.mockReturnValue(140); // The saved chat took 40ms to rewrap.
+      return [turn];
+    } });
+
+    act(() => { window.dispatchEvent(new Event("keyboardDidHide")); });
+    expect(turn.startTime).toBe(expected);
+    // The short landscape keyboard hides the title until the viewport grows.
+    hidden = false;
+    vi.stubGlobal("innerWidth", 400);
+    viewport.width = 400;
+    await resize(800, 800);
+    expect(reveal.startTime).toBe(expected);
+    expect(other.startTime).toBe(170);
+  });
+
+  it("does not save a full-height window as the open portrait keyboard during a turn", async () => {
+    capacitor.platform = "ios";
+    await render(); await focus();
+    await keyboardWillShow(336); // The web view hasn't shrunk yet.
+    vi.stubGlobal("screen", { width: 400, height: 800, orientation: { type: "portrait-primary", angle: 0 } });
+    act(() => { window.dispatchEvent(Object.assign(new Event("instafyKeyboardRotation"), { width: 800, height: 192 })); });
+    expect(state.rotationStartPx).toBeUndefined();
+  });
+
+  it.each(["hide", "resize", "resize before hint"])("uses the incoming landscape size before keyboard show (%s first)", async order => {
+    await openIosKeyboard();
+    vi.stubGlobal("screen", { width: 400, height: 800, orientation: { type: "portrait-primary", angle: 0 } });
+    const widen = async () => {
+      vi.stubGlobal("innerWidth", 800);
+      viewport.width = 800;
+      await resize(400, 400);
+    };
+    container.className = "studio-context-layout";
+    const turn = { animationName: "studio-keyboard-turn", startTime: null };
+    if (order === "resize before hint") {
+      await widen();
+      container.dataset.rotating = "keyboard";
+      Object.assign(container, { getAnimations: () => [turn] });
+    }
+    act(() => {
+      window.dispatchEvent(Object.assign(new Event("instafyKeyboardRotation"), { width: 800, height: 192, keyboardOnLeft: true }));
+    });
+    expect(container.hasAttribute("data-keyboard-left")).toBe(true);
+    if (order === "resize") {
+      expect(state).toMatchObject({ rotating: true, rotationStartPx: 464, viewportHeightPx: 192 });
+      await widen();
+    }
+    act(() => { window.dispatchEvent(new Event("keyboardDidHide")); });
+    expect(state).toMatchObject({ rotating: true, rotationStartPx: 464, viewportHeightPx: 192 });
+    if (order === "resize before hint") expect(turn.startTime).not.toBeNull();
+    await keyboardWillHide();
+    await widen();
+    expect(state).toMatchObject({ viewportHeightPx: 192, rotationStartPx: 464, keyboardOpen: true });
+    vi.stubGlobal("screen", { orientation: { type: "landscape-primary", angle: 90 } });
+    await keyboardWillShow(208);
+    window.dispatchEvent(new Event("keyboardDidShow"));
+    await resize(192, 192);
+    expect(state.viewportHeightPx).toBe(192);
+    expect(state.rotationStartPx).toBeUndefined();
+  });
+
   it.each([true, false])("clears the landscape keyboard before a delayed resize (announced %s)", async announced => {
     capacitor.platform = "ios";
     await render(); await focus();
@@ -437,7 +580,32 @@ describe("Studio viewport and software-keyboard state", () => {
     expect(state).toMatchObject({ viewportHeightPx: 200, keyboardOpen: true });
   });
 
-  it.each([[646, false], [800, false], [646, true]] as const)("keeps the composer in view on return (%i px, width first %s)", async (height, widthFirst) => {
+  it("keeps the dock hidden when turning back before the landscape web view shrinks", async () => {
+    await openIosKeyboard();
+    vi.stubGlobal("screen", { width: 400, height: 800, orientation: { type: "portrait-primary", angle: 0 } });
+    act(() => {
+      window.dispatchEvent(Object.assign(new Event("instafyKeyboardRotation"), { width: 800, height: 192 }));
+      window.dispatchEvent(new Event("keyboardDidHide"));
+    });
+    await keyboardWillHide();
+    vi.stubGlobal("innerWidth", 800);
+    viewport.width = 800;
+    vi.stubGlobal("screen", { width: 800, height: 400, orientation: { type: "landscape-primary", angle: 90 } });
+    await resize(400, 400);
+    await keyboardWillShow(208);
+    act(() => { window.dispatchEvent(new Event("keyboardDidShow")); });
+    expect(state.viewportHeightPx).toBe(192);
+    // UIKit reverses direction before the delayed 192 px resize.
+    act(() => { window.dispatchEvent(new Event("keyboardDidHide")); });
+    await keyboardWillHide();
+    expect(state).toMatchObject({ keyboardOpen: true, viewportHeightPx: 192 });
+    vi.stubGlobal("innerWidth", 400);
+    viewport.width = 400;
+    await resize(800, 800);
+    expect(state).toMatchObject({ keyboardOpen: true, viewportHeightPx: 464, rotationStartPx: 192 });
+  });
+
+  it.each([[646, false], [800, false], [646, true], [800, true]] as const)("keeps the composer in view on return (%i px, width first %s)", async (height, widthFirst) => {
     await openIosKeyboard();
     const turn = async (width: number, height: number) => {
       // Capacitor forwards did-hide before the queued will-hide on rotation.
@@ -460,7 +628,7 @@ describe("Studio viewport and software-keyboard state", () => {
       await turn(800, 13);
       expect(state.viewportHeightPx).toBe(200);
     }
-    vi.stubGlobal("screen", { orientation: { type: "landscape-primary", angle: 90 } });
+    vi.stubGlobal("screen", { width: 800, height: 400, orientation: { type: "landscape-primary", angle: 90 } });
     await resize(400, 400);
     await keyboardWillShow(200);
     window.dispatchEvent(new Event("keyboardDidShow"));
@@ -468,8 +636,17 @@ describe("Studio viewport and software-keyboard state", () => {
     await resize(200, 200);
 
     // The portrait announcement can arrive while WebKit is between sizes.
+    if (widthFirst) {
+      // WebKit can narrow before did-hide, still reporting landscape and its keyboard.
+      vi.stubGlobal("innerWidth", 400);
+      viewport.width = 400;
+      vi.stubGlobal("innerHeight", 600);
+      viewport.height = 600;
+      if (height === 800) await resize(600, 600, 400); // WebKit pans by the 400px height change.
+    }
     await turn(400, height);
     expect(state.viewportHeightPx).toBe(464);
+    expect(state.rotationStartPx).toBe(200);
     vi.stubGlobal("screen", { orientation: { type: "portrait-primary", angle: 0 } });
     await keyboardWillShow(336);
     expect(state.viewportHeightPx).toBe(464);

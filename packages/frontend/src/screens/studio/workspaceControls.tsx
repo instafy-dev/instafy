@@ -20,7 +20,7 @@ export interface WorkspaceControlsContextValue {
   sidebarCollapsed?: boolean;
   sidebarOpen?: boolean;
   onToggleSidebar?: () => void;
-  onOpenChatNavigation?: () => void;
+  onOpenChatNavigation?: (scope?: "recent" | "space") => void;
   onBrowseChats?: () => void;
   chatNavigationLabel?: string;
   onStartNewProject?: (preferredOrgId?: string | null) => void;

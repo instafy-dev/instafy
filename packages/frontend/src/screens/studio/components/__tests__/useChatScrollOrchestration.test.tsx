@@ -319,7 +319,7 @@ describe("useChatScrollController", () => {
   });
 
   it.each([
-    ["plain", true], ["grouped", true], ["terminal first", true], ["late", false], ["short list", true], ["last step", true], ["small", false], ["other tab", false],
+    ["plain", true], ["tall", true], ["grouped", true], ["terminal first", true], ["late", false], ["short list", true], ["last step", true], ["small", false], ["other tab", false],
     ["read above", false], ["reduced motion", false], ["rewritten", false], ["failed", false],
   ] as const)("reveals new height only when following a large matching draft (%s)", async (kind, reveal) => {
     const animate = vi.fn();
@@ -336,7 +336,7 @@ describe("useChatScrollController", () => {
         done || gap ? [] : [update ? { ...draft, content: prefix + "Next sentence." } : draft], done ? [saved] : [], ref, { current: kind !== "read above" });
       return <div ref={node => {
         ref.current = node;
-        const completed = kind === "small" ? 850 : kind === "last step" ? 1060 : 2000;
+        const completed = kind === "tall" ? 8000 : kind === "small" ? 850 : kind === "last step" ? 1060 : 2000;
         if (node) Object.defineProperty(node, "scrollHeight", { configurable: true, value: done ? completed : update ? 882 : 800 });
       }}>
         <div data-chat-message-ids={kind === "grouped" ? `another ${saved.id}` : undefined}>
@@ -353,7 +353,7 @@ describe("useChatScrollController", () => {
       const body = node.querySelector(".chat-thread-reply")!;
       const lastStep = kind === "last step";
       Object.defineProperty(node, "clientHeight", { value: lastStep ? 420 : 600 });
-      Object.defineProperty(body, "offsetHeight", { value: lastStep ? 394 : 1300 });
+      Object.defineProperty(body, "offsetHeight", { value: kind === "tall" ? 7300 : lastStep ? 394 : 1300 });
       if (lastStep) {
         // WebKit can show another 82 px before the next animation frame. Never rewind it.
         vi.mocked(window.requestAnimationFrame).mockImplementation(() => 1);
@@ -369,8 +369,11 @@ describe("useChatScrollController", () => {
       expect(body.textContent).toBe(saved.content);
       expect(animate).toHaveBeenCalledTimes(reveal ? 1 : 0);
       if (reveal) {
-        expect(animate.mock.calls[0][0].map((frame: Keyframe) => frame.maxHeight)).toEqual(lastStep ? ["216px", "394px"] : ["100px", "1300px"]);
-        expect(animate.mock.calls[0][1].duration).toBeLessThanOrEqual(350);
+        expect(animate.mock.calls[0][0].map((frame: Keyframe) => frame.maxHeight)).toEqual(lastStep ? ["216px", "394px"] : ["100px", kind === "tall" ? "7300px" : "1300px"]);
+        if (lastStep) expect(animate.mock.calls[0][1].duration).toBeLessThanOrEqual(350);
+        else expect(animate.mock.calls[0][1]).toMatchObject({
+          easing: "linear", duration: kind === "tall" ? 2400 : 1200,
+        });
       }
     } finally {
       vi.unstubAllGlobals();
@@ -1292,6 +1295,40 @@ describe("useChatScrollController", () => {
     expect(node.dataset.aboveLatest).toBe("true");
   });
 
+  it.each(["echo", "touchstart", "wheel", "keydown", "pointerdown", "different offset", "acknowledged"])(
+    "distinguishes a stale iPhone scroll after two rapid bottom pins from reading up (%s)", async kind => {
+      const conversationId = "rapid-pins-" + kind;
+      const grow = (height: number) => act(async () => root.render(<AnchorHarness conversationId={conversationId}
+        rows={[{ id: "reply", top: 0, height }]} clientHeight={420} scrollHeight={height} live />));
+      await grow(4891);
+      const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+      const scroll = (top: number) => act(async () => {
+        node.scrollTop = top;
+        node.dispatchEvent(new Event("scroll"));
+      });
+      // WebKit reported the same bottom again after two lines of a live reply.
+      await scroll(4471);
+      await grow(4915);
+      await grow(4939);
+      expect(node.scrollTop).toBe(4519);
+      if (kind === "acknowledged") await scroll(4519);
+      if (["touchstart", "wheel", "keydown", "pointerdown"].includes(kind)) node.dispatchEvent(new Event(kind));
+      const reported = kind === "different offset" ? 4470 : 4471;
+      await scroll(reported);
+      if (kind === "echo") {
+        expect(node.scrollTop).toBe(4519);
+        expect(savedAnchor(conversationId)).toBeNull();
+        expect(node.dataset.aboveLatest).toBe("false");
+        await grow(4999);
+        expect(node.scrollTop).toBe(4579);
+      } else {
+        expect(node.scrollTop).toBe(reported);
+        expect(savedAnchor(conversationId)).toBe("reply");
+        expect(node.dataset.aboveLatest).toBe("true");
+      }
+    },
+  );
+
   it("keeps the keyboard clamp as the previous bottom when the viewport gets taller", async () => {
     let height = 200;
     let controller: ReturnType<typeof useChatScrollController>;
@@ -1749,11 +1786,11 @@ describe("useChatScrollController", () => {
     expect(controller!.isHistoryReadingReady()).toBe(true);
   });
 
-  it("does not accumulate rounded scroll offsets on repeated rotations", async () => {
+  it.each([false, true])("avoids rounding drift on repeated rotations (late row layout %s)", async late => {
     vi.useFakeTimers();
     try {
       const rows = [{ id: "reading", top: 500, height: 112 }];
-      await act(async () => root.render(<AnchorHarness conversationId="fraction" scrollHeight={1300} rows={rows} />));
+      await act(async () => root.render(<AnchorHarness conversationId={`fraction-${late}`} scrollHeight={1300} rows={rows} />));
       const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
       let top = 559;
       Object.defineProperties(node, {
@@ -1763,8 +1800,17 @@ describe("useChatScrollController", () => {
       const turn = async (width: number, height: number) => {
         Object.defineProperty(node, "clientWidth", { configurable: true, value: width });
         rows[0].height = height;
+        rows[0].top = 500;
         await act(async () => resizeCallback?.([], {} as ResizeObserver));
         node.dispatchEvent(new Event("scroll"));
+        if (late && width === 874) {
+          // Offscreen rows rewrap after the keyboard has arrived. A scroll
+          // can deliver the temporary offset before the resize correction.
+          rows[0].top -= 10;
+          node.dispatchEvent(new Event("scroll"));
+          await act(async () => resizeCallback?.([], {} as ResizeObserver));
+          node.dispatchEvent(new Event("scroll"));
+        }
         await act(async () => vi.advanceTimersByTime(2000));
       };
       node.dispatchEvent(new Event("scroll"));
@@ -1776,7 +1822,7 @@ describe("useChatScrollController", () => {
       node.scrollTop = 528;
       node.dispatchEvent(new Event("scroll"));
       await turn(874, 90);
-      expect(top).toBe(522);
+      expect(top).toBe(late ? 512 : 522);
     } finally { vi.useRealTimers(); }
   });
 

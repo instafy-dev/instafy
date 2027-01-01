@@ -50,7 +50,7 @@ const queryClient = new QueryClient({
   },
 });
 
-if (Capacitor.isNativePlatform()) {
+if (Capacitor.getPlatform() === "android") {
   void (async () => {
     try {
       const { StatusBar } = await import("@capacitor/status-bar");

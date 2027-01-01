@@ -10,6 +10,13 @@ const scope = {
 };
 
 describe("conversation message reference navigation", () => {
+  it("opens a whole chat through the same owner without forcing a duplicate visit", () => {
+    const navigate = vi.fn();
+    const chat = { projectId: reference.projectId, conversationControllerId: reference.conversationControllerId };
+    expect(openConversationMessageReference(chat, scope, navigate)).toBe(true);
+    expect(navigate).toHaveBeenCalledWith({ kind: "conversation", ...chat, conversationId: "local-a" }, undefined);
+  });
+
   it("opens the exact message as a new history visit through the shared route builder", () => {
     const navigate = vi.fn();
     expect(openConversationMessageReference(reference, scope, navigate)).toBe(true);

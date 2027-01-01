@@ -135,7 +135,7 @@ const PAGE_SECRET_SIGNAL_SCRIPT = `
       if (!credentialContext && (uuidValuePattern.test(value) || hexValuePattern.test(value))) return false;
       return /[A-Za-z]/.test(value) && /[0-9]/.test(value) && valueEntropy(value) >= 3.5;
     };
-    const scanElements = (visit) => {
+    const scanElements = (visit, blockOnLimit = false) => {
       const roots = [document];
       let scanned = 0;
       while (roots.length > 0 && scanned < 20_000) {
@@ -147,7 +147,7 @@ const PAGE_SECRET_SIGNAL_SCRIPT = `
           if (element && element.shadowRoot && typeof element.shadowRoot.querySelectorAll === "function") {
             roots.push(element.shadowRoot);
           }
-          if (scanned >= 20_000) break;
+          if (scanned >= 20_000) return blockOnLimit;
         }
       }
       return false;
@@ -790,6 +790,86 @@ async function executeIsolated<T>(webContents: WebContents, code: string): Promi
     [{ code }],
     false,
   )) as T;
+}
+
+/**
+ * The only read from a private setup page. Run on a Save key press in
+ * the top frame. Never reveal a field, access page storage, walk frames,
+ * read a password or consult the clipboard. Reject ambiguous values.
+ */
+export async function readVisiblePluginKey(
+  contents: WebContents, auth: import("@instafy/sdk/plugin-auth").PluginKeyAuth,
+): Promise<string | null> {
+  const { prefix } = auth;
+  if (!/^[a-zA-Z0-9_-]{3,16}$/.test(prefix)) return null;
+  const result = await executeIsolated<unknown>(contents, `(() => {
+    if (location.origin !== ${JSON.stringify(new URL(auth.setupUrl).origin)} ||
+        document.visibilityState !== "visible" || !document.body) return null;
+    const prefix = ${JSON.stringify(prefix)};
+    let found = null;
+    const accept = (element, text, node) => {
+      if (!text || !text.startsWith(prefix) || !/^[A-Za-z0-9_-]{16,512}$/.test(text.slice(prefix.length))) return;
+      if (!element.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ||
+          element.closest('[aria-hidden="true"],[inert],[contenteditable],script,style,textarea')) return;
+      const style = getComputedStyle(element);
+      const transparent = color => color === "transparent" || color?.endsWith(", 0)");
+      if ((style.webkitTextSecurity && style.webkitTextSecurity !== "none") ||
+          transparent(style.color) || transparent(style.webkitTextFillColor) || style.fontSize === "0px") return;
+      const range = node && document.createRange();
+      if (range) range.selectNodeContents(node);
+      const rect = (range || element).getBoundingClientRect();
+      if (rect.left >= innerWidth || rect.top >= innerHeight || rect.right <= 0 || rect.bottom <= 0) return;
+      const x = (Math.max(0, rect.left) + Math.min(innerWidth, rect.right)) / 2;
+      const y = (Math.max(0, rect.top) + Math.min(innerHeight, rect.bottom)) / 2;
+      if (rect.width <= 0 || rect.height <= 0 || document.elementFromPoint(x, y) !== element) return;
+      if (found !== null) return false;
+      found = text;
+    };
+    for (const field of document.querySelectorAll('input[readonly], input[disabled]')) {
+      if (field.type === "text" && accept(field, field.value.trim()) === false) return null;
+    }
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let count = 0;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (++count > 20000) return null;
+      if (node.parentElement && accept(node.parentElement, node.data.trim(), node) === false) return null;
+    }
+    return found;
+  })()`);
+  return typeof result === "string" && result.startsWith(prefix) &&
+    /^[A-Za-z0-9_-]{16,512}$/.test(result.slice(prefix.length)) ? result : null;
+}
+
+// A paused page is private. Test the return page in its isolated world and
+// return a single bit, never a snapshot, form data, or other page content.
+export async function signInDestinationReady(webContents: WebContents, requiredAction?: string): Promise<boolean> {
+  return await executeIsolated<boolean>(webContents, buildPageScript({ requiredAction }, `
+    if (document.readyState !== "complete" || !document.body) return false;
+    const signals = pageSecretSignals();
+    if (!signals || signals.secretField || signals.secretCode || signals.maskedNearReveal) return false;
+    // Include offscreen controls and open shadow roots. We cannot tell what
+    // a visible frame contains, so leave a challenge in one to the person.
+    let interactive = false;
+    const blocked = scanElements(element => {
+      const tag = elementTag(element);
+      if (tag === "INPUT" && element.type === "hidden") return false;
+      if (tag === "INPUT" && (["password", "email"].includes(element.type) ||
+        /(?:^|\\s)(?:username|current-password|one-time-code|webauthn)(?:\\s|$)/i.test(element.autocomplete))) return true;
+      const role = elementAttribute(element, "role");
+      const action = tag === "BUTTON" || (tag === "A" && element.href) || role === "button";
+      const challenge = forbiddenTarget(element) || isDialog(element) || tag === "TEXTAREA" || element.isContentEditable ||
+        role === "textbox" || (tag === "INPUT" && !["search", "button", "checkbox", "radio", "submit"].includes(element.type));
+      if (!challenge && (!action || interactive)) return false;
+      const rect = element.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return false;
+      if (action && visible(element) &&
+          (!element.checkVisibility || element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) &&
+          (!args.requiredAction || [elementAttribute(element, "aria-label"), element.innerText]
+        .some(label => label?.trim() === args.requiredAction))) interactive = true;
+      return challenge;
+    }, true);
+    return !blocked && interactive;
+  `)) === true;
 }
 
 export async function snapshotPersonalBrowserPage(

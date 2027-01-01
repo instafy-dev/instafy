@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { BrowserRouter } from "react-router-dom";
 import { StudioSidebar } from "../../../src/screens/studio/components/StudioSidebar";
+import { StudioRecentChats } from "../../../src/screens/studio/components/StudioRecentChats";
 import { StudioEntryFrame } from "../../../src/components/StudioEntryFrame";
 import { WorkspaceControlsProvider } from "../../../src/screens/studio/workspaceControls";
 import type { StudioPanel } from "../../../src/screens/studio/types";
@@ -43,6 +44,7 @@ const params = new URLSearchParams(location.search);
 const showReviewControls = params.get("controls") === "1";
 const tabMode = params.get("tabs") === "1";
 const actualSidebar = params.get("sidebar") === "actual";
+const showRecentChats = params.has("recents");
 const mobileHistory = params.get("mobile") === "1";
 const versioning: ActiveWorkspaceVersioning = {
   mode: "stateless",
@@ -103,6 +105,7 @@ const navigation = [
   { label: "Settings", icon: Settings },
 ];
 function Review() {
+  const [chatId, setChatId] = useState("live");
   const { resolvedTheme, setThemeMode } = useTheme();
   const { switchProject: switchReviewProject } = useSidebarReviewProjects();
   const [actualActivePanel, setActualActivePanel] = useState<StudioPanel>("automations");
@@ -327,7 +330,7 @@ function Review() {
                 activeProjectName: "live eval 2026 — browser review",
                 sidebarOpen: !collapsed,
                 onToggleSidebar: () => setCollapsed(value => !value),
-                showChatActions: true,
+                showChatActions: chatId === "live",
                 onStartNewConversation: () => setStatus("New chat selected in local preview."),
                 onStartNewProject: () => setStatus("New space selected in local preview."),
                 onOpenProfileSettings: () => setStatus("Profile selected in local preview."),
@@ -337,6 +340,24 @@ function Review() {
               }}
             >
               <StudioSidebar
+                onOpenConversationHistory={showRecentChats ? () => setDrawerOpen(open => !open) : undefined}
+                recentChats={showRecentChats && <StudioRecentChats
+                  userId="review-user"
+                  activeProjectId={chatId}
+                  visibleConversationId={chatId}
+                  feed={{
+                    chats: [
+                      { title: "Plan", projectName: "Workshop", projectId: "live", at: 20 },
+                      { title: "Build", projectName: "Website", projectId: "product", at: 10 },
+                    ].map(chat => ({
+                      ...chat, account: { userId: "review-user", email: "", slot: "default" },
+                      conversationId: chat.projectId, unread: chat.projectId !== chatId,
+                      visitedAt: chat.projectId === chatId ? 30 : 0,
+                    })).sort((a, b) => b.visitedAt - a.visitedAt),
+                    loading: false, unavailable: false, refresh: () => {}, revalidate: async () => false,
+                  }}
+                  onOpen={({ projectId }) => setChatId(projectId)}
+                />}
                 items={navigation.map(({ label, icon }) => ({
                   id: ({
                     Chats: "chat", Automations: "automations", Files: "code", Changes: "sourceControl",

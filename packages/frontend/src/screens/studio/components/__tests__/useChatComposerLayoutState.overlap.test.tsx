@@ -171,9 +171,10 @@ describe("transcript padding under the composer", () => {
     expect(reported).toBe("130px");
   });
 
-  it.each([false, true])("applies a late inset before paint unless editing (focused=%s)", async focused => {
+  it.each(["idle", "editing", "closing"])("only flushes a late inset while idle (%s)", async phase => {
     vi.stubGlobal("innerHeight", FRAME_BOTTOM);
-    inputFocused = focused;
+    inputFocused = phase === "editing";
+    if (phase === "closing") container.dataset.keyboardMoving = "closing";
     const resizeOverlay: Array<() => void> = [];
     vi.stubGlobal("ResizeObserver", class {
       constructor(private callback: ResizeObserverCallback) {}
@@ -195,7 +196,7 @@ describe("transcript padding under the composer", () => {
     overlayTop = FRAME_BOTTOM - 92;
     act(() => {
       for (const notify of resizeOverlay) notify();
-      expect(scroller.style.paddingBottom).toBe(focused ? "78px" : "104px");
+      expect(scroller.style.paddingBottom).toBe(phase === "idle" ? "104px" : "78px");
     });
     await flushFrames();
     expect(scroller.style.paddingBottom).toBe("104px");

@@ -7,6 +7,7 @@ import {
   ChatLines,
   Cube,
   Clock,
+  ClockRotateRight,
   Link,
   MoreHoriz,
   NavArrowLeft,
@@ -86,6 +87,7 @@ export interface StudioTopBarProps {
     history: StudioHistory;
     visitKey: string;
     onOpenPicker: () => void;
+    onOpenRecent?: () => void;
     onSwitchSpace?: () => void;
   };
 }
@@ -367,6 +369,7 @@ export function StudioTopBar({ history, mobileNavigation, mobilePageHeader, comp
     (!activeWorkspaceTab ? Boolean(topbarLocationOverride) : activeWorkspaceTab.kind === "conversation" &&
       (!conversationTabsRestored || pendingLink));
   const showConversationQuickTabs = conversationWorkspace && Boolean(activeConversation || workConversation || (!activeWorkspaceTab && organizationChatTabs?.tabs.length));
+  const showMobileChatSwitcher = showConversationQuickTabs && !mobilePageHeader && !topbarLocationOverride && !controllerProjectMissing;
   // Only the integrated macOS layout: elsewhere the header keeps the inset
   // (a real notch on iOS) and the shell keeps owning the drag strip.
   const titleBarFree = useDesktopTabChrome && desktopTitleBarFree();
@@ -686,7 +689,7 @@ export function StudioTopBar({ history, mobileNavigation, mobilePageHeader, comp
           )}
           onOpenPicker={onToggleSidebar ?? mobileNavigation.onOpenPicker}
           title={mobilePageHeader?.title ?? (mobileNavigation.openingChat || (waitingForChatTitle && !remoteConversationHistoryError) ? "" : chatTitle)}
-          conversationSwitcher={showConversationQuickTabs && !mobilePageHeader && !topbarLocationOverride && !controllerProjectMissing ? {
+          conversationSwitcher={showMobileChatSwitcher ? {
             onOpenChatNavigation,
             tabs: openChatTabs.map(tab => ({ ...tab, spaceName: "spaceName" in tab ? tab.spaceName : resolvedProjectName })),
             activeId: activeChatTabId,
@@ -701,6 +704,10 @@ export function StudioTopBar({ history, mobileNavigation, mobilePageHeader, comp
               ...(onOpenHome ? [{ label: "Open Home chat", icon: <span aria-hidden="true"><OctoMark className="h-5 w-5" /></span>, onPress: onOpenHome }] : []),
               { label: "Search", icon: <Search className="h-5 w-5" aria-hidden="true" />, onPress: compactMobileContext.onSearch, testId: "mobile-header-search" },
             ] : []),
+            ...(!showMobileChatSwitcher && mobileNavigation.onOpenRecent ? [{
+              label: "Recent chats", icon: <ClockRotateRight className="h-5 w-5" aria-hidden="true" />,
+              onPress: mobileNavigation.onOpenRecent, testId: "mobile-header-recent",
+            }] : []),
             ...(onManageSpaceConnections ? [{ label: "Connected spaces", icon: <Link className="h-5 w-5" aria-hidden="true" />, onPress: onManageSpaceConnections, testId: "mobile-header-connections" }] : []),
             ...(mobilePageHeader?.menuActions ?? []),
           ]}

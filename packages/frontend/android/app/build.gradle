@@ -17,7 +17,7 @@ def uploadKeyPassword = envOrNull("ANDROID_UPLOAD_KEY_PASSWORD")
 def versionCodeOverride = envOrNull("ANDROID_VERSION_CODE")
 def versionNameOverride = envOrNull("ANDROID_VERSION_NAME")
 
-def resolvedVersionCode = 260860849
+def resolvedVersionCode = 260860851
 if (versionCodeOverride != null) {
     try {
         resolvedVersionCode = Integer.parseInt(versionCodeOverride)
@@ -31,6 +31,12 @@ def resolvedVersionName = versionNameOverride ?: "1.0"
 android {
     namespace = "dev.instafy.studio"
     compileSdk = rootProject.ext.compileSdkVersion
+    packaging {
+        resources {
+            // Capacitor's SDK ownership proof is only for the SDK publisher.
+            excludes += "META-INF/com/capacitorjs/core/verification.properties"
+        }
+    }
     signingConfigs {
         if (uploadStoreFile && uploadStorePassword && uploadKeyAlias && uploadKeyPassword) {
             release {

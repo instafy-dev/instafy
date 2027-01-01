@@ -16,7 +16,9 @@ import { isNativeKeyboardViewportOpen } from "../../../utils/keyboardViewport";
 export { isNativeKeyboardViewportOpen } from "../../../utils/keyboardViewport";
 
 const AUTO_SCROLL_BOTTOM_THRESHOLD_PX = 24;
-const COMPOSER_SCROLL_THRESHOLD_PX = 12;
+const REVEAL_CONTROLS_PX = 18;
+const HIDE_DOCK_PX = 40;
+const HIDE_COMPOSER_PX = 166;
 const BROWSER_SURFACE_GAP_PX = 8;
 const HISTORY_PREFETCH_MIN_THRESHOLD_PX = 48;
 
@@ -36,6 +38,7 @@ type UseChatComposerLayoutStateOptions = {
   browserSessionOpen: boolean;
   chatSendQueueExpanded: boolean;
   compactBrowserViewport: boolean;
+  hasChatDock?: boolean;
   composerGhostSuggestionRemainder: string | null;
   composerOverlayRef: MutableRefObject<HTMLDivElement | null>;
   editingQueuedItemActive: boolean;
@@ -72,6 +75,7 @@ export function useChatComposerLayoutState({
   browserSessionOpen,
   chatSendQueueExpanded,
   compactBrowserViewport,
+  hasChatDock = false,
   composerGhostSuggestionRemainder,
   composerOverlayRef,
   editingQueuedItemActive,
@@ -101,20 +105,23 @@ export function useChatComposerLayoutState({
   const [nativeKeyboardOpen, setNativeKeyboardOpen] = useState(false);
   const [composerOverlayHeight, setComposerOverlayHeight] = useState(0);
   const [composerScrollOverlapPaddingPx, setComposerScrollOverlapPaddingPx] = useState(0);
-  const [composerAutoHidden, setComposerAutoHidden] = useState(false);
+  const [reading, setReading] = useState<"visible" | "reading" | "hidden">("visible");
+  const [awaitingKeyboard, setAwaitingKeyboard] = useState(false);
   const browserSurfaceGapPx = browserModeActive ? 0 : BROWSER_SURFACE_GAP_PX;
 
   const composerTravelRef = useRef(0);
   const showComposer = useCallback(() => {
     composerTravelRef.current = 0;
-    setComposerAutoHidden(false);
+    setReading("visible");
   }, []);
-  const canAutoHideComposer =
+  const canAutoHideDock =
     touchLikeInput &&
     compactBrowserViewport &&
     !nativeKeyboardOpen &&
     !voiceInputListening &&
-    !voiceHoldActive &&
+    !voiceHoldActive;
+  const canAutoHideComposer =
+    canAutoHideDock &&
     inputValue.trim().length === 0 &&
     imageAttachmentCount === 0 &&
     !sendingAttachment &&
@@ -193,17 +200,22 @@ export function useChatComposerLayoutState({
     const previousScrollTop = lastComposerScrollTopRef.current;
     const scrollDelta = currentScrollTop - previousScrollTop;
     lastComposerScrollTopRef.current = currentScrollTop;
-    if (canAutoHideComposer) {
-      if (shouldAutoScrollRef.current || isChatInputFocused()) {
+    if (canAutoHideDock) {
+      if (shouldAutoScrollRef.current || isChatInputFocused() || document.activeElement?.closest(".chat-composer-form")) {
         showComposer();
       } else if (!reflowed && !fromPin) {
         // Count slow drags across events, ignoring iOS rubber-banding above the first row.
         const delta = Math.max(0, currentScrollTop) - Math.max(0, previousScrollTop);
         const travel = composerTravelRef.current;
         composerTravelRef.current = travel * delta < 0 ? delta : travel + delta;
-        if (Math.abs(composerTravelRef.current) >= COMPOSER_SCROLL_THRESHOLD_PX) {
-          setComposerAutoHidden(composerTravelRef.current < 0);
-          composerTravelRef.current = 0;
+        // Keep enough history beneath the last row to cover the space we
+        // reveal. A small reversal brings both rows back in one motion.
+        if (composerTravelRef.current >= REVEAL_CONTROLS_PX) {
+          showComposer();
+        } else if (composerTravelRef.current <= -HIDE_COMPOSER_PX && distanceFromBottom >= 184 && canAutoHideComposer && reading !== "hidden") {
+          setReading("hidden");
+        } else if (composerTravelRef.current <= -HIDE_DOCK_PX && distanceFromBottom >= 65 && reading === "visible") {
+          setReading("reading");
         }
       }
     }
@@ -221,6 +233,7 @@ export function useChatComposerLayoutState({
   }, [
     autoScrollPendingRef,
     canAutoHideComposer,
+    canAutoHideDock,
     hasMoreHistory,
     isChatInputFocused,
     isHistoryLoading,
@@ -229,6 +242,7 @@ export function useChatComposerLayoutState({
     lastComposerScrollTopRef,
     lastScrollHeightRef,
     pinnedScrollTopRef,
+    reading,
     requestOlderMessages,
     scrollContainerRef,
     shouldAutoScrollRef,
@@ -241,12 +255,32 @@ export function useChatComposerLayoutState({
   }, [activeConversationId, lastComposerScrollTopRef, scrollContainerRef, showComposer]);
 
   useEffect(() => {
+    const scroller = scrollContainerRef.current;
+    if (reading === "visible" || !scroller) return;
+    const revealOnTap = (event: MouseEvent) => {
+      if (event.defaultPrevented || document.getSelection()?.isCollapsed === false ||
+          (event.target instanceof Element && event.target.closest("button, a, input, textarea, select, [role=button], [contenteditable]"))) return;
+      showComposer();
+    };
+    const revealOnKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" || event.key === "Tab") showComposer();
+    };
+    scroller.addEventListener("click", revealOnTap);
+    document.addEventListener("keydown", revealOnKey);
+    return () => {
+      scroller.removeEventListener("click", revealOnTap);
+      document.removeEventListener("keydown", revealOnKey);
+    };
+  }, [reading, scrollContainerRef, showComposer]);
+
+  useEffect(() => {
     // Software-keyboard occlusion happens on touch-like web browsers (mobile
     // Safari, Android Chrome) exactly like in the native shells; only
     // fine-pointer desktop sessions are exempt, where window resizes would
     // read as keyboard churn.
     if (!Capacitor.isNativePlatform() && !touchLikeInput) {
       setNativeKeyboardOpen(false);
+      setAwaitingKeyboard(false);
       return;
     }
     if (typeof window === "undefined" || typeof document === "undefined") {
@@ -258,6 +292,7 @@ export function useChatComposerLayoutState({
       return;
     }
 
+    if (!hasChatDock) setAwaitingKeyboard(false);
     let blurTimer: number | null = null;
     let frameId: number | null = null;
     const closedViewportHeightByOrientation = new Map<string, number>();
@@ -304,7 +339,11 @@ export function useChatComposerLayoutState({
 
     const syncKeyboardOpen = () => {
       frameId = null;
-      setNativeKeyboardOpen(computeKeyboardOpen());
+      const open = computeKeyboardOpen();
+      setNativeKeyboardOpen(open);
+      // Focus hides navigation immediately. Once the keyboard is up its
+      // geometry takes over, so dismissal works even if focus stays put.
+      if (open) setAwaitingKeyboard(false);
     };
 
     const scheduleKeyboardSync = () => {
@@ -317,6 +356,11 @@ export function useChatComposerLayoutState({
     const handleFocusIn = (event: FocusEvent) => {
       if (event.target instanceof HTMLElement && event.target.closest(".chat-composer-form")) {
         showComposer();
+        // On iPhone the click follows focus. Moving the field before that
+        // click turns the same tap into a background dismissal.
+        if (hasChatDock && Capacitor.getPlatform() !== "ios") {
+          setAwaitingKeyboard(isKeyboardRelevantNode(event.target));
+        }
       }
       if (!isKeyboardRelevantNode(event.target)) {
         return;
@@ -329,6 +373,7 @@ export function useChatComposerLayoutState({
     };
 
     const handleFocusOut = () => {
+      setAwaitingKeyboard(false);
       if (blurTimer !== null) {
         window.clearTimeout(blurTimer);
       }
@@ -358,7 +403,7 @@ export function useChatComposerLayoutState({
         window.cancelAnimationFrame(frameId);
       }
     };
-  }, [rootRef, showComposer, touchLikeInput]);
+  }, [hasChatDock, rootRef, showComposer, touchLikeInput]);
 
   useEffect(() => {
     const overlay = composerOverlayRef.current;
@@ -514,10 +559,12 @@ export function useChatComposerLayoutState({
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver((entries) => {
       const resize = entries.find(entry => entry.target === row);
       if (resize && !overlay.hasAttribute("data-expanded")) rememberComposerRow(resize.contentRect);
-      // While typing, the editor can reflow again as its controls wrap.
-      // Let those resize notifications settle together.
-      if (entries.some(entry => entry.target === overlay) && !isChatInputFocused()) syncOverlap(true);
-      else scheduleSync();
+      // The dock can grow after blur while the keyboard is resizing the
+      // scroller. A synchronous padding update would resize it again here.
+      if (entries.some(entry => entry.target === overlay) && !isChatInputFocused() &&
+        !overlay.closest('[data-keyboard-moving="closing"]')) {
+        syncOverlap(true);
+      } else scheduleSync();
     });
     if (row) observer?.observe(row);
     observer?.observe(overlay);
@@ -560,10 +607,13 @@ export function useChatComposerLayoutState({
     overlapRef.current?.schedule();
   }, [activeConversationId, browserSessionOpen, composerOverlayHeight]);
 
+  const chatDockMode: "typing" | "visible" | "reading" = nativeKeyboardOpen || awaitingKeyboard
+    ? "typing" : reading === "visible" ? "visible" : "reading";
   return {
     browserModalBottomInset,
     chatScrollPaddingBottom,
-    composerAutoHidden,
+    composerAutoHidden: reading === "hidden" && canAutoHideComposer,
+    chatDockMode,
     composerOverlayHeight,
     handleScroll,
     nativeKeyboardOpen,

@@ -33,12 +33,18 @@ overrides:
   #   @electron/rebuild asks for node-gyp 13 itself (4.2.1 does not).
   # - supabase pipes a stream into tar in its install script, and is patched
   #   to use the system's tar instead (see the top).
-  'app-builder-lib>tar': '^8.1.10'
+  # tar 8 before 8.2.1 can be led past a stripped Windows drive root while it packs
+  # (GHSA-q375-c72j-q2hj, low), and 8.2.0 and 8.2.1 unpack a file through a link
+  # with no target on Windows (GHSA-h4px-73qx-fmc4, low). @capacitor/cli and
+  # node-gyp 13 still allow those versions.
+  'app-builder-lib>tar': '^8.2.2'
+  'tar@>=8.0.0 <8.2.2': '^8.2.2'
   '@electron/rebuild>node-gyp': '^13.2.0'
   'supabase>tar': '-'
-  # js-yaml merge-key DoS (#162, #244, #247, #273, #298) — reaches the desktop
-  # main process through electron-updater, which parses our own latest-mac.yml.
-  'js-yaml@>=4.0.0 <4.3.2': '^4.3.2'
+  # js-yaml merge-key DoS (#162, #244, #247, #273, #298), then uncontrolled
+  # resource consumption (GHSA-2xrw-5p2q-h55j, high) — reaches the desktop main
+  # process through electron-updater, which parses our own latest-mac.yml.
+  'js-yaml@>=4.0.0 <4.3.3': '^4.3.3'
   # @xmldom/xmldom parsing advisories (15 alerts, build/test tooling only).
   '@xmldom/xmldom@<0.8.15': '^0.8.15'
   # fast-uri ReDoS (6 alerts), then scheme, host and path normalization
@@ -67,9 +73,12 @@ overrides:
   # undici advisories (5 alerts) — @electron/get pins an old major.
   '@electron/get>undici': '^7.30.1'
   # ws DoS (1 alert), then memory exhaustion through unbounded automatic pongs
-  # (GHSA-37g9-w4hg-h9qr, high) — realtime-js in the frontend, which uses the
-  # platform WebSocket and never loads ws, and jsdom in the unit tests.
-  'ws@>=8.0.0 <8.23.0': '^8.23.0'
+  # (GHSA-37g9-w4hg-h9qr, high) and four more ways to crash, stall or exhaust a
+  # process over a connection (GHSA-w7p6-25gg-jppr, GHSA-rx28-c24h-x234,
+  # GHSA-25qv-j4h4-x525 and GHSA-8862-65x6-997w, high) — realtime-js in the
+  # frontend, which uses the platform WebSocket and never loads ws, and jsdom in
+  # the unit tests.
+  'ws@>=8.0.0 <8.23.4': '^8.23.4'
   # diff ReDoS (1 alert, ts-node in build tooling).
   'ts-node>diff': '^4.0.4'
   # @babel/core advisory (1 alert, frontend build plugin).
@@ -91,21 +100,29 @@ overrides:
   # postcss and @tailwindcss/node; build/test tooling only.
   'source-map-js@>=1.0.0 <1.2.2': '^1.2.2'
   # glob keeps reading directories after an AbortSignal aborts an async walk
-  # (GHSA-3g3m-2fjr-6pw4, #379), and its `ignore` patterns have no brace
-  # expansion limit (GHSA-qxr8-q827-836c) — rimraf 6, via @capacitor/cli, still
-  # asks for glob 11, and rimraf 6.1.3 for 13. Build tooling only: Capacitor
-  # never turns on rimraf's glob mode, so glob is loaded but never called. Drop
-  # the entry once @capacitor/cli's rimraf requires glob >= 14.0.6 itself.
-  'rimraf@6>glob': '^14.0.6'
+  # (GHSA-3g3m-2fjr-6pw4, #379), its `ignore` patterns have no brace expansion
+  # limit (GHSA-qxr8-q827-836c), and four more advisories are about ignored or
+  # excluded paths that still turn up (GHSA-hp5p-9wvv-f553, GHSA-c2rc-mfgr-7g6v,
+  # GHSA-ph72-6qx5-m2gq, GHSA-w4g8-mp59-hhc3); 15.0.14 is the first version with
+  # all of these fixes — rimraf 6.0.1, via @capacitor/cli, still asks for glob 11.
+  # Build tooling only: Capacitor never turns on rimraf's glob mode, so glob is
+  # loaded but never called. Drop the entry once @capacitor/cli's rimraf requires
+  # glob >= 15.0.14 itself (rimraf 6.1.7 does).
+  'rimraf@6>glob': '^15.0.14'
   # minimatch: ReDoS (#178, #182, #185), then denial of service while a pattern
-  # compiles (GHSA-cf2h-pxjq-68xw, high, and GHSA-g3hv-75wg-m249), escape()
-  # output that matches more or less than its input (GHSA-c859-jr93-m5j4) and
-  # the matcher cache (GHSA-hqmv-qgp3-jx75, GHSA-3924-r96c-gp9w). Only 11.0.10
-  # and later has every fix, and typescript-estree 6 and @electron/universal
-  # still ask for 9, app-builder-lib for 10 and glob 14.0.6 for 11.0.5. Lint and
-  # packaging tools only, on our own patterns. electron-builder made its v26 work
-  # with 11 and recommends an override like this one (electron-builder#10538).
-  'minimatch@>=9.0.0 <11.0.10': '^11.0.10'
+  # compiles (GHSA-cf2h-pxjq-68xw, high, GHSA-g3hv-75wg-m249 and
+  # GHSA-p9q2-3w37-w9wr), escape() output that matches more or less than its input
+  # (GHSA-c859-jr93-m5j4) and the matcher cache, which mixes up options or keeps
+  # too much memory (GHSA-hqmv-qgp3-jx75, GHSA-3924-r96c-gp9w, GHSA-2mvf-44v5-7m6v,
+  # GHSA-49wm-jrhm-7jr8, GHSA-x3pc-7mcg-p4r2 and GHSA-69rp-mmxg-f33g, the last also
+  # in @isaacs/nonrecursive-glob-match, which moves with it). 11.0.25 is the first
+  # version with all of these fixes. From there up to 11.0.31, some patterns with
+  # large or several brace groups match wrongly (minimatch#371); none of ours is
+  # affected. typescript-estree 6 and @electron/universal still ask for 9 and
+  # app-builder-lib for 10. Lint and packaging tools only, on our own patterns.
+  # electron-builder made its v26 work with 11 and recommends an override like this
+  # one (electron-builder#10538).
+  'minimatch@>=9.0.0 <11.0.25': '^11.0.25'
   # cross-spawn command and argument injection on Windows, when cmd.exe runs a
   # batch file or a command that is not a plain program name
   # (GHSA-ghv9-86vm-4v8m, critical; GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f,

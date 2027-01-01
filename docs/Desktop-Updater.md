@@ -158,10 +158,11 @@ node scripts/verify-desktop-publication.mjs
 
 Packaged Desktop checks its channel at launch, every 30 minutes and when a
 window regains focus after at least five minutes since the last check.
-**Automatic updates** starts off. Studio offers the choice once when it
-detects a change in the installed app version. If there is no previous
-version on record, the next **Download update** prompt includes an unchecked
-option. Change the choice any time in **Account → App updates**. Each Desktop
+**Automatic updates** starts off. To enable it for this update and future
+updates, check **Turn on automatic updates** in the **Update available**
+dialog and choose **Download update**. Leaving the box unchecked keeps
+updates manual. **Later** dismisses the prompt without saving a change.
+You can also change the setting in **Account → App updates**. Each Desktop
 profile keeps its own preference. The [CLI runtime setting](CLI.md#automatic-runtime-updates)
 is separate.
 

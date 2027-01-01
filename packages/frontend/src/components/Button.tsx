@@ -198,7 +198,7 @@ export type ButtonProps = Omit<AriaButtonProps, "className"> & {
     }
 );
 
-function buttonStyles(variant: ButtonVariant, tone: ButtonTone, elevation: ButtonElevation,
+export function buttonStyles(variant: ButtonVariant, tone: ButtonTone, elevation: ButtonElevation,
   size: ButtonSize, radius: ButtonRadius, preset?: ButtonPreset) {
   return [BASE, appearanceClasses(variant, tone, elevation), TARGET_CLASSES,
     preset

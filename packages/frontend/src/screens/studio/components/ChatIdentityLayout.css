@@ -101,6 +101,24 @@
   margin-block-end: 0;
 }
 
+/* The profile and Details stay separate touch targets. Long headings wrap
+   as whole controls, leaving the full width for the reply underneath. */
+.chat-turn-heading > .chat-bubble-speaker {
+  margin-block-end: 0;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.chat-turn-heading > .chat-bubble-speaker::after {
+  content: "";
+  width: 2px;
+  height: 2px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.6;
+}
+
 /* A closed reading shares a line with its speaker. Long names and large
    text can wrap. Opening the disclosure restores the full reply layout. */
 .chat-bubble-content:has(.chat-evidence-inline:not([open])) {
@@ -124,6 +142,11 @@
 
 .chat-thread-reply:has(> .chat-evidence-inline:not([open])) {
   padding-block: 0;
+}
+
+/* A dismissed or stale request returns null, leaving the history line visible. */
+.chat-thread-reply[data-space-access-fallback]:has(~ * .space-access-card > *) {
+  display: none;
 }
 
 /* Opening Markdown can leave an empty draft. Align its inline shell at

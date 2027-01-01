@@ -16,6 +16,14 @@ const WORKFLOW_SPINE_DEFAULT_NOTCH_OFFSET_PX = 9;
 const WORKFLOW_SPINE_CONTINUATION_NOTCH_OFFSET_PX = 19;
 const WORKFLOW_SPINE_NOTCH_ANCHOR_SELECTOR = '[data-workflow-spine-notch-anchor="true"]';
 
+export function ChatBubbleSpeaker({ children }: { children: ReactNode }) {
+  return (
+    <div className="chat-bubble-speaker mb-1.5 flex w-fit max-w-full" data-testid="chat-speaker-inline">
+      {children}
+    </div>
+  );
+}
+
 export function ChatBubbleRow({
   align = "left",
   avatar = null,
@@ -187,11 +195,7 @@ export function ChatBubbleRow({
               }
             />
           ) : null}
-          {speakerIdentity ? (
-            <div className="chat-bubble-speaker mb-1.5 flex w-fit max-w-full" data-testid="chat-speaker-inline">
-              {speakerIdentity}
-            </div>
-          ) : null}
+          {speakerIdentity ? <ChatBubbleSpeaker>{speakerIdentity}</ChatBubbleSpeaker> : null}
           {narrowSpeakerIdentity ? (
             <div className="chat-narrow-speaker-identity mb-1.5 w-fit max-w-full" data-testid="chat-speaker-inline">
               {narrowSpeakerIdentity}

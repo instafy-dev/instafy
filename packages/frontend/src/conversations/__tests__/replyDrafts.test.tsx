@@ -327,7 +327,7 @@ describe("useReplyDraftMessages", () => {
       await act(async () => vi.advanceTimersByTime(224));
       expect(current().startsWith(text)).toBe(true);
       expect(current().length).toBeLessThan(next.length);
-      await act(async () => vi.advanceTimersByTime(96));
+      await act(async () => vi.advanceTimersByTime(384));
       expect(current()).toBe(next);
 
       await act(async () => applyReplyDraftEvent(draftEvent({ seq: 3, text: next + text })));
@@ -336,6 +336,24 @@ describe("useReplyDraftMessages", () => {
       await act(async () => root.render(<Transcript messages={[reply]} activeRunIds={activeRuns} />));
       expect(rendered.at(-1)!.messages).toEqual([]);
       expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("paces a multi-page snapshot without holding the full text back from Stop", async () => {
+    vi.useFakeTimers();
+    try {
+      const current = () => rendered.at(-1)!.messages[0].content;
+      const text = "Visit the lighthouse and watch for puffins. ".repeat(120);
+      await act(async () => root.render(<Transcript messages={[]} activeRunIds={activeRuns} />));
+      await act(async () => applyReplyDraftEvent(draftEvent({ text })));
+      expect(current().length).toBeLessThan(180);
+      expect(conversationReplyDrafts("conversation-1")[0].text).toBe(text);
+      await act(async () => vi.advanceTimersByTime(384));
+      expect(current().length).toBeLessThan(text.length / 2);
+      await act(async () => vi.advanceTimersByTime(1_152));
+      expect(current()).toBe(text);
     } finally {
       vi.useRealTimers();
     }

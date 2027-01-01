@@ -390,6 +390,9 @@ type InstafyDesktopPersonalBrowserStatus = {
   approvalPolicyVersion?: number;
   humanInputRequest?: import("./screens/studio/components/useBrowserHumanInput").BrowserHumanInputRequest;
   humanControlReady?: boolean;
+  signInCompletedHandoffId?: string;
+  privateEntry?: boolean;
+  privateEntryId?: string;
   takeoverRequestId?: string;
   sharing?: boolean;
   tabControlActive?: boolean;
@@ -458,7 +461,6 @@ interface Window {
     resetLocationPermission?: () => Promise<{ state: InstafyDesktopLocationPermissionState }>;
     desktopUpdaterStatus?: () => Promise<InstafyDesktopUpdaterStatus>;
     desktopUpdaterSetAutomatic?: (enabled: boolean) => Promise<InstafyDesktopUpdaterStatus>;
-    desktopUpdaterOfferAutomatic?: () => Promise<void>;
     desktopUpdaterSetRestartBlocked?: (blocked: boolean) => Promise<void>;
     desktopUpdaterResumeRuntime?: (controllerUrl: string) => Promise<void>;
     desktopUpdaterCheck?: () => Promise<InstafyDesktopUpdaterStatus>;
@@ -559,7 +561,25 @@ interface Window {
       ownerId: string;
       enabled: boolean;
     }) => Promise<InstafyDesktopPersonalBrowserStatus>;
+    personalBrowserConfirmSignIn?: (options: {
+      ownerId: string;
+      handoffId: string;
+      runtimeId: string;
+    }) => Promise<boolean>;
+    personalBrowserSavePrivateKey?: (options: {
+      ownerId: string;
+      entryId: string;
+      projectId: string;
+      name: string;
+      agentHandle: string;
+    }) => Promise<"saved" | "unavailable" | "missing" | "needsPress">;
+    personalBrowserSetPrivateEntry?: (options: {
+      ownerId: string;
+      url: string | null;
+    }) => Promise<InstafyDesktopPersonalBrowserStatus>;
     personalBrowserSetAgentControlEnabled?: (options: {
+      guidedSetupUrl?: string;
+      afterSignIn?: boolean;
       enabled: boolean;
       ownerId: string;
       approvalMode?: "ask" | "routine";

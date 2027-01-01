@@ -2,6 +2,55 @@ import { expect, test, type Locator } from "@playwright/test";
 
 const fixture = "/tests/fixtures/context-hierarchy/index.html?sidebar=actual";
 
+test.describe("Recent chats header", () => {
+  test.use({ hasTouch: true });
+
+  test("keeps the heading and a touch-sized New chat button when only the sidebar narrows", async ({ page }) => {
+    await page.goto(`${fixture}&recents=1`);
+    const navigation = page.getByTestId("sidebar-context-navigation");
+    const heading = page.getByTestId("sidebar-nav-history").getByText("Recent chats");
+    const action = page.getByTestId("sidebar-new-chat");
+    const label = action.getByText("New chat");
+    await expect(label).toBeVisible();
+    await action.focus();
+    await navigation.evaluate(nav => nav.style.setProperty("--studio-context-column-width", "15rem"));
+    await expect(label).toBeHidden();
+    await expect(action).toBeFocused();
+    await expect(action).toHaveAccessibleName("New chat");
+    await expect(action.locator("svg")).toBeVisible();
+    await expect(heading).toBeVisible();
+    await expect(heading).toHaveCSS("white-space", "nowrap");
+    expect(await heading.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    const box = await action.boundingBox();
+    expect(box?.width).toBeGreaterThanOrEqual(44);
+    expect(box?.height).toBeGreaterThanOrEqual(44);
+    await action.tap();
+    await expect(page.getByTestId("review-action-status")).toHaveText("New chat selected in local preview.");
+    await navigation.evaluate(nav => nav.style.removeProperty("--studio-context-column-width"));
+    await expect(label).toBeVisible();
+  });
+});
+
+test("recent chats stay put through a press, a visit and a space access check", async ({ page }) => {
+  await page.goto(`${fixture}&recents=1`);
+  const rows = page.getByTestId("sidebar-recent-chat");
+  const newChat = page.getByTestId("sidebar-new-chat");
+  await expect(newChat).toBeVisible();
+  const website = rows.filter({ hasText: "Website" });
+  const before = await website.boundingBox();
+  await website.hover();
+  await page.mouse.down();
+  await expect(website).toHaveAttribute("data-pressed", "true");
+  expect(await website.boundingBox()).toEqual(before);
+  await page.mouse.up();
+  await expect(website).toHaveAttribute("aria-current", "page");
+  await expect(newChat).toHaveCount(0);
+  expect(await website.boundingBox()).toEqual(before);
+  await rows.first().press("Enter");
+  await expect(newChat).toBeVisible();
+  expect(await website.boundingBox()).toEqual(before);
+});
+
 test("the first paint respects a saved collapse and rail-only destinations before React starts", async ({ page }) => {
   await page.route("**/src/main.tsx*", route => route.fulfill({ contentType: "application/javascript", body: "" }));
   await page.addInitScript(() => localStorage.setItem("instafy.sidebar.collapsed.v1", "1"));

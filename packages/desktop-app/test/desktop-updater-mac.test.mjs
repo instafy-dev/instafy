@@ -55,6 +55,7 @@ function fixture(t, { platform = "darwin", restartNow = false, quit: quits = tru
   const app = Object.assign(new EventEmitter(), { isPackaged: packaged, getVersion: () => "1.0.0" });
   const calls = [];
   const prompts = [];
+  const dialogs = [];
   const preferences = [];
   let config = {};
   const progress = [];
@@ -73,6 +74,7 @@ function fixture(t, { platform = "darwin", restartNow = false, quit: quits = tru
   const electron = {
     app, autoUpdater: native,
     dialog: { async showMessageBox(...args) {
+      dialogs.push(args.at(-1));
       prompts.push(args.at(-1).title);
       return { response: restartNow ? 0 : 1, checkboxChecked };
     } },
@@ -150,7 +152,7 @@ function fixture(t, { platform = "darwin", restartNow = false, quit: quits = tru
     },
   });
   return {
-    shell, calls, prompts, native, wrapper, quit, preferences, progress,
+    shell, calls, prompts, dialogs, native, wrapper, quit, preferences, progress,
     poll: async () => { timers.get(60_000)?.(); await tick(); },
     setJobs: (jobs) => {
       quit.desktopRuntime = {
@@ -163,22 +165,46 @@ function fixture(t, { platform = "darwin", restartNow = false, quit: quits = tru
   };
 }
 
-test("the first upgrade offers a choice once, remembers either answer and lets settings change it", async t => {
-  for (const accept of [true, false]) {
-    const { shell, prompts, preferences } = fixture(t, { restartNow: accept });
+test("manual updates offer an unchecked option even after choosing to keep updates manual", async t => {
+  for (const automaticUpdates of [undefined, false]) {
+    const { wrapper, dialogs, shell, preferences, calls } = fixture(t, { automaticUpdates, checkboxChecked: true });
+    await tick();
     assert.equal(shell.desktopUpdaterStatus.automaticUpdates, false);
-    await shell.offerAutomaticDesktopUpdates();
-    await shell.offerAutomaticDesktopUpdates();
-    assert.deepEqual(prompts, ["Instafy updated"]);
-    assert.deepEqual(preferences, [accept]);
-    assert.equal(shell.desktopUpdaterStatus.automaticUpdates, accept);
-    shell.setAutomaticDesktopUpdates(!accept);
-    assert.deepEqual(preferences, [accept, !accept]);
-    const next = fixture(t, { automaticUpdates: preferences.at(-1) });
-    await next.shell.offerAutomaticDesktopUpdates();
-    assert.deepEqual(next.prompts, []);
-    assert.equal(next.shell.desktopUpdaterStatus.automaticUpdates, !accept);
+    assert.equal(dialogs.length, 0);
+    wrapper.emit("update-available", { version: "1.0.1" });
+    await tick();
+    assert.deepEqual([...dialogs[0].buttons], ["Download update", "Later"]);
+    assert.equal(dialogs[0].cancelId, 1);
+    assert.equal(dialogs[0].checkboxLabel, "Turn on automatic updates");
+    assert.equal(dialogs[0].checkboxChecked, false);
+    assert.match(dialogs[0].detail, /5 minutes.*local jobs/);
+    // Even a checked box is discarded on Later or Escape.
+    assert.deepEqual(preferences, []);
+    assert.deepEqual(calls, []);
+    assert.equal(shell.desktopUpdaterStatus.automaticUpdates, false);
+    wrapper.emit("update-available", { version: "1.0.1" });
+    await tick();
+    assert.equal(dialogs.length, 1);
+    wrapper.emit("update-available", { version: "1.0.2" });
+    await tick();
+    assert.equal(dialogs.length, 2);
+    assert.equal(dialogs[1].checkboxChecked, false);
   }
+});
+
+test("a newer settings choice wins over an open download prompt", async t => {
+  const { wrapper, shell, preferences, calls } = fixture(t, { restartNow: true, checkboxChecked: true });
+  await tick();
+  wrapper.emit("update-available", { version: "1.0.1" });
+  shell.setAutomaticDesktopUpdates(true);
+  shell.setAutomaticDesktopUpdates(false);
+  await tick();
+  assert.deepEqual(preferences, [true, false]);
+  assert.equal(shell.desktopUpdaterStatus.automaticUpdates, false);
+  assert.deepEqual(calls, ["zip", "native-check"]);
+});
+
+test("development builds cannot enable automatic updates", t => {
   const dev = fixture(t, { automaticUpdates: true, packaged: false });
   assert.throws(() => dev.shell.setAutomaticDesktopUpdates(true));
   assert.equal(dev.shell.desktopUpdaterStatus.automaticUpdates, false);
@@ -193,7 +219,8 @@ test("the native Download button shows progress before bytes, through staging an
   wrapper.emit("update-available", { version: "1.0.1" });
   await tick();
   assert.deepEqual(progress, ["opened"]);
-  assert.deepEqual(preferences, [false]);
+  assert.deepEqual(preferences, []);
+  assert.equal(shell.desktopUpdaterStatus.automaticUpdates, false);
   wrapper.emit("download-progress", { percent: 45, transferred: 450, total: 1000 });
   assert.deepEqual(progress, ["opened", 45]);
   release();
@@ -221,7 +248,7 @@ test("a failed native download clears progress and gives an actionable error", a
 
 test("opting in on download shows progress and waits for an idle restart without another prompt", async t => {
   const { wrapper, native, preferences, poll, prompts, progress, calls } =
-    fixture(t, { restartNow: true, checkboxChecked: true });
+    fixture(t, { automaticUpdates: false, restartNow: true, checkboxChecked: true });
   await tick();
   wrapper.emit("update-available", { version: "1.0.1" });
   await tick();

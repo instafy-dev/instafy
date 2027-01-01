@@ -513,7 +513,10 @@ export function synthesizeAgentJobThreadMessages(
     const showsReplyNotes = message.role === "assistant" && replyNoteJobIds.has(jobId);
     // An automation's run with nothing to report is a row also when it took no
     // step: its line is a status, which only a row shows.
-    if (hasFileChanges || threadTriggerTypes.has(messageType) || showsReplyNotes || isNothingToReportLine(message)) {
+    // A space picker and its history fallback are one turn, even when the
+    // runtime requested access directly without first running a tool.
+    const spaceRequest = messageType === "action_request" && extractMessageDetails(message.metadata)?.spaceAccess === true;
+    if (hasFileChanges || threadTriggerTypes.has(messageType) || spaceRequest || showsReplyNotes || isNothingToReportLine(message)) {
       threadStartMessageIdByJobId.set(jobId, message.id);
     }
   });

@@ -157,8 +157,8 @@ Personal Browser is gated at several layers.
   an AI connection gets setup instructions instead, even if the device runtime
   is already online. A blocked send keeps your draft in the composer.
 - The desktop feature is enabled by default. `INSTAFY_DESKTOP_PERSONAL_BROWSER=0` (or `false`, `no`, or `off`) is an emergency installation-level kill switch.
-- Opening the browser does not authorize the agent. `agentControlEnabled` starts false, and the local runtime does not start until the user resumes control.
-- The user must explicitly choose **Resume** before agent work can start.
+- Opening the browser leaves `agentControlEnabled` false. Choose **Resume** to give
+  Octo control or **Yes, guide me** for a [guided plugin setup](#manual-steps-and-continuation).
 - While control is resumed, Electron places a transparent native `WebContentsView` input shield above the Personal page. Pointer, wheel, drag, context-menu, and keyboard input cannot race agent mutations, and the browser bar's human navigation controls are disabled in both Studio and Electron main. A thin violet line marks the top of the page while someone else has control. It is one pixel high while the AI is idle and two while the AI is working or another person has control. Under AI control, clicking the shield opens a **Take over** dialog; canceling keeps agent control. Under participant control, it opens **Take back control**; the existing toolbar identifies the person, and taking back leaves them watching. Following viewers see the same edge cue without losing local pan/zoom; it disappears for their own control or independent browsing. The same dialog is available from the toolbar control icon. Escape synchronously revokes the broker and then suspends the Personal runtime. Pause removes the shield and returns focus to the page only after already-dispatched native operations settle.
 - Pause synchronously revokes the broker binding before waiting on navigation or runtime shutdown, then stops the Personal Browser runtime and invalidates in-flight work. Resume creates a fresh broker token; every restarted/started Personal runtime receives a fresh runtime ID. A request that races revocation fails with `401 stale_token`; a paused but still-current operation is rejected with `423 agent_control_paused`.
 - Closing the Personal Browser, changing project/account/renderer identity, clearing its binding, or stopping the app invalidates the live capability.
@@ -787,53 +787,74 @@ locked rather than falsely claiming control has returned.
 
 When a sign-in handoff pauses a browser that replaced the normal workspace on
 this computer, Desktop can start that workspace again while the person signs in.
-The agent still needs **Let Octo continue** to regain browser control. This lets
-Studio check installed files after saving a key while the browser remains paused.
+Desktop revokes browser access immediately. If the controller confirms within
+one second that it has blocked new jobs on the browser worker, the current turn
+gets up to 14 more seconds to report the handoff before the worker stops.
+An ordinary pause skips this wait. The workspace can check installed files
+after saving a key while browser control remains paused.
 Opening a browser by itself creates no request to start a workspace.
 
 After a request for manual input, finish the whole step on the page, including
 any verification. The bar under the address field keeps **Let Octo continue**
-visible through redirects while the request is valid. Desktop listens for
-navigation to clear highlights on the old page. It does not infer a successful
-sign-in or give the agent control when the page loads. If you chose **Ask me
-each step** in Desktop's confirmation, Studio keeps that choice. Desktop can
-still ask before letting the agent read the signed-in site.
+visible through redirects while the request is valid. Use it when you're
+ready to resume. Studio keeps **Ask me each step** if you chose it, so
+Desktop can still ask before letting Octo read the signed-in site.
 
-**Let Octo continue** starts a fresh browser turn. During a manual step, it
-is the only button that resumes control and sends a message. The toolbar hides
-Resume and Retry agent control, even if the request fails. Retrying waits up
+In a [plugin walkthrough](Plugins.md) you started with **Yes, guide me**, Octo
+can continue once after sign-in. Choose **Stay in control** to opt out.
+For a sign-in handoff on the setup site, Desktop looks for interaction with
+the page, a change to a matching `Secure`, `HttpOnly` cookie and a return to
+the exact approved HTTPS return address. A connector may also require a
+particular visible action on that page. Desktop checks locally for remaining challenges
+or visible secrets and checks again on the newly started worker before
+granting access. The signal to Studio contains only the handoff ID. The
+browser must be visible, unshared and idle. This is a hint that sign-in
+finished. Only a successful provider check verifies the connection.
+If Octo is still waiting, choose **Let Octo continue**.
+
+Automatic and manual continuation both start a fresh browser turn. During a
+manual step the toolbar hides Resume and Retry agent control. Retrying waits up
 to 30 seconds for a fresh runtime. Studio never sends through a stale runtime.
 You can still use Pause during startup or press Escape to revoke control.
 If startup fails before Studio can identify a fresh runtime, use Pause to
 return to manual control before retrying. When control resumes, the agent
 takes a fresh snapshot of the page and the old highlights disappear.
 
-A handoff keeps the run's approval mode: **Let Octo continue** within the
-request's 10-minute window, for the same project, browser profile and owner,
-and in the same mode, does not show the routine start confirmation again, and
-the card's hosts carry over. A start that names a host the owner has not seen
-in a start dialog shows the confirmation again, and when Studio passes the
-request's `handoffId`, the kept mode applies only to that handoff. It is used
-once. Turning agent control off, Clear data, closing or releasing the browser,
-or a change of owner or project cancels it (Escape does not apply while the
-handoff has already paused control), and a different mode shows the
-confirmation as usual. Studio passes the handoff's `handoffId` on every enable,
-including toolbar Resume, the status pill and Let Octo continue, until the
-handoff expires or a newer one replaces it, so Desktop never resumes a
-different handoff. Desktop clears the request from its status on every
-navigation, including a sign-in redirect, but Studio keeps the manual step
-pending: a press on a new browser card during a pending manual step is
-refused until the handoff is used, paused from Studio, cleared, closed or
-expired. An enable that Desktop refuses before it reads the handoff (the
-browser is not ready, tab control is active or an earlier operation is still
-stopping) leaves the handoff pending. A Pause or Escape inside Desktop sends Studio no signal, so that
-refusal can last until the handoff's window ends. Changing the
-account/project/page binding or an expired request cannot silently continue work.
-Passwords, codes and payment values stay in the page and must not be entered in
-chat. The continuation message contains none of those values, but a later page
-observation can include visible website content; manual entry is not a promise
-that the website will never expose it. Ordinary site behavior and the existing
-profile policy still apply.
+A handoff expires after 10 minutes. A continuation within that window for the
+same project, browser profile, owner and approval mode keeps the card's hosts
+without repeating the routine start confirmation. A new host requires confirmation.
+The kept mode applies once to the matching `handoffId`. A different mode
+uses the usual confirmation rules. Turning agent control off, clearing data,
+closing or releasing the browser or changing owner or project cancels it.
+During guided sign-in, Escape on the page stops automatic continuation.
+
+Studio binds each attempt to the current `handoffId`, including toolbar Resume
+and the status pill. Navigation clears Desktop’s field hints. Studio keeps the
+manual step pending through redirects, Escape on the page and attempts refused
+before Desktop reads the handoff. A new browser card stays blocked until you
+continue, pause from Studio, clear data, close the browser or let the request expire.
+
+Enter passwords, codes and payment details only on the site. The continuation
+message omits them, but Octo can see content the page displays after you resume.
+Keep keys hidden until **Enter key privately** opens **Private setup**. This
+separate view uses your signed-in profile, restricts navigation to the setup
+origin and blocks agent control, tab sharing and page previews.
+
+For a supported connector, open your connection and reveal its key in this view.
+Choose **Save key** after checking the site, space and named agent. Only that press
+allows Desktop to read one visible key with the registered prefix on the approved
+settings page or a child page. It sends the key directly to the signed-in controller
+for encrypted storage, then discards the page. Studio receives a status only. The
+transfer uses no clipboard, never overwrites an existing value and refuses ambiguous
+keys. The named agent then checks the connection. The grant belongs to that
+agent in this space. Its jobs can use the key through the existing secret
+environment, including jobs outside this plugin. If the private page still
+has focus, focus **Save key** in Studio and press Enter.
+
+Choose **Paste instead** to use the masked form. Manual copying uses the system
+clipboard. Replace its contents after you paste. Closing private setup or hiding
+the browser destroys the view. If private setup is unavailable, use a separate
+unshared browser tab to copy the key.
 
 The MCP endpoint rejects unauthenticated callers, arbitrary tools, unknown argument fields, oversized request bodies, and stale capability generations. A refused argument and a step that failed answer as a failed tool result (`isError`), never a protocol error: its words are its text and its `structuredContent.error.reason`, beside the host's code (`error.code`, such as `activation_denied`) when it has one. A code cell that prints a step's `r.structuredContent`, as a successful step's text tells it to, then reads why the step failed: a protocol error reaches the agent with no structured content, which read "undefined". A tool the server does not offer is still a protocol error. The host applies the same target, URL, key, sensitive-input, origin-approval, and one-shot activation confirmation checks to MCP calls as it does to visible browser operations. The legacy Rust request client remains available for low-level diagnostics, but it is not exposed to the model or its shell.
 

@@ -3,14 +3,9 @@
 
 use super::{JobMessage, JsonValue, LeaseJob, json};
 
-pub(super) fn catalog(job: &LeaseJob, prompt: &str) -> Option<Vec<String>> {
+pub(super) fn catalog(job: &LeaseJob) -> Option<Vec<String>> {
     let ids = job.payload["metadata"]["pluginSetupCatalog"].as_array()?;
-    if !(1..=64).contains(&ids.len())
-        || job.payload["prompt_text"].as_str()?.trim() != prompt.trim()
-        || super::main_owns_ambient_participation(job)
-        || super::message_carries_attachments(job)
-        || super::conversation_began_with_skill_setup(job)
-    {
+    if !(1..=64).contains(&ids.len()) {
         return None;
     }
     // Match the name contract in scripts/plugins.mjs. Never normalize an
@@ -53,13 +48,7 @@ pub(super) fn selection(answer: &JsonValue, catalog: &[String]) -> Option<String
         return None;
     };
     let id = id.as_str()?;
-    if answer["workspaceFileChangeRequirement"] != "none"
-        || answer["requiresContextLookup"] != false
-        || answer["requiresCommandExecution"] != false
-        || answer["deeperResearch"] != false
-        || !answer["observationCommands"].as_array()?.is_empty()
-        || !answer.get("workerQuestionReply")?.is_null()
-    {
+    if !super::only_setup_requested(answer) {
         return None;
     }
     catalog.iter().find(|candidate| *candidate == id).cloned()
@@ -146,8 +135,12 @@ mod tests {
             "observationCommands":[],"workerQuestionReply":null
         });
         let parse = |value: &JsonValue| {
-            parse_agent_routing_preflight_with_catalog(value, &["test-box".into(), "other".into()])
-                .unwrap()
+            parse_agent_routing_preflight_with_catalog(
+                value,
+                &["test-box".into(), "other".into()],
+                false,
+            )
+            .unwrap()
         };
         let parsed = parse(&answer);
         let AgentRoutingPreflightRoute::PluginSetup(id) = &parsed.route else {

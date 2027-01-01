@@ -49,8 +49,8 @@ async function driveComposerScrollTransition(page: Parameters<typeof test.afterE
       contentNode.appendChild(filler);
     }
 
-    for (const scrollTop of scrollSteps) {
-      scrollNode.scrollTop = scrollTop;
+    for (const distanceFromLatest of scrollSteps) {
+      scrollNode.scrollTop = scrollNode.scrollHeight - scrollNode.clientHeight - distanceFromLatest;
       scrollNode.dispatchEvent(new Event("scroll", { bubbles: true }));
       await new Promise<void>((resolve) => {
         requestAnimationFrame(() => {
@@ -117,7 +117,7 @@ test.describe("Chat mobile viewport behavior", () => {
     expect(distanceToBottom).toBeLessThan(160);
   });
 
-  test("hides the mobile composer on upward scroll and restores it on downward scroll", async ({ page }) => {
+  test("retracts navigation first, keeps drafts and restores controls on reversal or tap", async ({ page }) => {
     test.setTimeout(240_000);
     page.setDefaultTimeout(60_000);
 
@@ -139,21 +139,32 @@ test.describe("Chat mobile viewport behavior", () => {
       }
     });
 
-    const composer = page.getByTestId("chat-composer-overlay");
-    await expect.poll(async () => await composer.getAttribute("class")).toContain("translate-y-0");
+    const dock = page.getByTestId("mobile-chat-dock");
+    const scroller = page.getByTestId("chat-message-scroll");
+    await expect(dock).toBeInViewport();
 
     await expect(async () => {
-      await driveComposerScrollTransition(page, [220, 216, 212, 208, 204]);
-      await expect.poll(async () => await composer.getAttribute("class"), { timeout: 1_500 }).toContain(
-        "translate-y-full",
-      );
+      await driveComposerScrollTransition(page, [0, 30, 60, 90]);
+      await expect(dock).toBeHidden({ timeout: 1500 });
+      await expect(input).toBeInViewport({ ratio: 1 });
     }).toPass({ timeout: 8_000, intervals: [250, 500, 1_000] });
+    await driveComposerScrollTransition(page, [140, 220]);
+    await expect(input).not.toBeInViewport();
+    await driveComposerScrollTransition(page, [200]);
+    await expect(dock).toBeInViewport({ ratio: 1 });
+    await expect(input).toBeInViewport({ ratio: 1 });
 
-    await expect(async () => {
-      await driveComposerScrollTransition(page, [160, 220]);
-      await expect.poll(async () => await composer.getAttribute("class"), { timeout: 1_500 }).toContain(
-        "translate-y-0",
-      );
-    }).toPass({ timeout: 8_000, intervals: [250, 500, 1_000] });
+    await input.fill("Keep my draft");
+    await expect(dock).toBeHidden();
+    await input.blur();
+    await expect(dock).toBeVisible();
+    await driveComposerScrollTransition(page, [0, 260]);
+    await expect(dock).toBeHidden();
+    await expect(input).toBeInViewport({ ratio: 1 });
+    const before = await scroller.evaluate(node => node.scrollTop);
+    await scroller.dispatchEvent("click");
+    await expect(dock).toBeInViewport({ ratio: 1 });
+    expect(await scroller.evaluate(node => node.scrollTop)).toBe(before);
+    await expect(input).toHaveText("Keep my draft");
   });
 });

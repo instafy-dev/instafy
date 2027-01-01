@@ -6,6 +6,8 @@ export interface StudioNavigationOptions {
   replace?: boolean;
   /** Opaque reference to an account-owned, in-memory search checkpoint. */
   searchOriginToken?: string;
+  /** Source visit only. Chat names stay in the current account's memory. */
+  fromChatVisit?: string;
 }
 
 export function readStudioSearchOriginToken(state: unknown): string | null {

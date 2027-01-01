@@ -174,6 +174,51 @@ describe("CdpScreencastViewer", () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
   });
 
+  it("paces hidden frames only after the first paint and immediately releases the next picture on return", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const onConnected = vi.fn();
+    const onTransportError = vi.fn();
+    const show = (active: boolean, connectionGeneration = 1) => act(async () => root.render(
+      <CdpScreencastViewer
+        wsUrl="wss://runtime.test/browser/screencast"
+        connectionGeneration={connectionGeneration}
+        active={active}
+        inputEnabled={false}
+        onConnected={onConnected}
+        onDisconnected={vi.fn()}
+        onTransportError={onTransportError}
+      />,
+    ));
+    await show(false);
+    const socket = FakeWebSocket.instances[0];
+    const acks = () => socket.sent.map((raw) => JSON.parse(raw).frameId);
+    await act(async () => {
+      emitInputReady(socket);
+      emitFrame(socket, 1);
+    });
+    expect(onConnected).toHaveBeenCalledOnce();
+    expect(acks()).toEqual([1]);
+    await act(async () => emitFrame(socket, 2));
+    expect(drawImage).toHaveBeenCalledTimes(2);
+    expect(acks()).toEqual([1]);
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(acks()).toEqual([1, 2]);
+
+    await act(async () => emitFrame(socket, 3));
+    await show(true);
+    expect(acks()).toEqual([1, 2, 3]);
+    await act(async () => emitFrame(socket, 4));
+    expect(acks()).toEqual([1, 2, 3, 4]);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    await show(false);
+    await act(async () => emitFrame(socket, 5));
+    await show(true, 2);
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    expect(acks()).toEqual([1, 2, 3, 4]);
+    expect(FakeWebSocket.instances[1].sent).toHaveLength(0);
+    expect(onTransportError).not.toHaveBeenCalled();
+  });
+
   it("acks a frame only after it has been decoded and painted", async () => {
     const messagesAtConnect: unknown[] = [];
     const onConnected = vi.fn(() => {

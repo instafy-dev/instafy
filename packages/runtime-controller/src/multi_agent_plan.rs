@@ -252,6 +252,7 @@ pub(crate) async fn maybe_execute_multi_agent_plan_message(
         // cannot be held to (crate::claude_code_lane, 11.4).
         Err(error)
             if is_managed_ai_hosted_runtime_refusal(&error)
+                || error.1 .0.code.as_deref() == Some(crate::project_ai_policy::DISABLED_CODE)
                 || error.1 .0.code.as_deref() == Some("multi_agent_plan_invalid")
                 || error.1 .0.code.as_deref()
                     == Some(crate::claude_code_lane::TURN_UNSUPPORTED) =>
@@ -1756,7 +1757,16 @@ async fn dispatch_lead_checkpoint(
         // plan waiting for a checkpoint that cannot come. A refused final lead
         // also blocks the goal its planning turn still holds, which nothing
         // else would continue.
-        Err(error) if is_managed_ai_hosted_runtime_refusal(&error) => {
+        Err(error)
+            if is_managed_ai_hosted_runtime_refusal(&error)
+                || error.1 .0.code.as_deref() == Some(crate::project_ai_policy::DISABLED_CODE) =>
+        {
+            let code = error
+                .1
+                 .0
+                .code
+                .as_deref()
+                .unwrap_or(MANAGED_AI_HOSTED_RUNTIME_REQUIRED_CODE);
             let reason = format!(
                 "@{} could not continue the plan. {}",
                 lead.lead_handle, error.1 .0.message
@@ -1766,7 +1776,8 @@ async fn dispatch_lead_checkpoint(
                 completed_job_id = %completed_job_id,
                 runtime_id = ?runtime_id,
                 checkpoint_kind = checkpoint_kind.unwrap_or("final"),
-                "refused skill-authored multi-agent lead checkpoint pinned to a private runtime"
+                code,
+                "refused managed AI for multi-agent lead checkpoint"
             );
             record_lead_checkpoint_notice(
                 state,
@@ -1776,7 +1787,7 @@ async fn dispatch_lead_checkpoint(
                 group_id,
                 completed_job_id,
                 checkpoint_kind,
-                MANAGED_AI_HOSTED_RUNTIME_REQUIRED_CODE,
+                code,
                 &reason,
                 goal_parent_job_id,
             )

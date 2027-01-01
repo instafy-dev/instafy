@@ -1,6 +1,7 @@
 import { useContext } from "react";
 import type { ChatMessage } from "../types";
 import { PluginSetupCard } from "./PluginSetupCard";
+import { SpaceAccessCard } from "./SpaceAccessCard";
 import { ActionRequestEntry } from "./ActionRequestEntry";
 import { SitePreviewCard } from "./SitePreviewCard";
 import { declaresSitePreview, sitePreviewFromMessage } from "./sitePreviewRequest";
@@ -75,6 +76,14 @@ export function ActionRequestOrPreviewEntry({
   projectId: string | null;
 }) {
   const { runs } = useContext(MultiAgentRunsContext);
+  if (details && Object.hasOwn(details, "spaceAccess")) {
+    return <div className="space-access-card">
+      {details.spaceAccess === true && Object.keys(details).length === 1 && message.role === "assistant" &&
+        !message.authorId && isUUID(message.id) && projectId
+        ? <SpaceAccessCard key={message.id} message={message} projectId={projectId} />
+        : <ChatActionCard title="This space request is unavailable." actions={[]} />}
+    </div>;
+  }
   if (details && Object.hasOwn(details, "pluginSetup")) {
     return <PluginSetupCard message={message} projectId={projectId} details={details} />;
   }

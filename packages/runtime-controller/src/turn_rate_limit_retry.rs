@@ -160,7 +160,7 @@ pub(crate) async fn maybe_requeue(
     }
     let row = transaction
         .query_one(
-            "select aj.status, aj.intent, aj.agent_role,
+            "select aj.status, aj.intent, aj.agent_role, aj.credential_id,
                     floor(extract(epoch from now()) * 1000)::bigint as now_ms,
                     aj.grant_ids is not null as holds_grants,
                     aj.engine is not null as local_engine,
@@ -213,14 +213,18 @@ pub(crate) async fn maybe_requeue(
         "error": error,
         "attempts": attempts,
     });
-    crate::runtime::requeue_failed_job(
+    if !crate::runtime::requeue_failed_job(
         transaction,
         project_id,
         job_id,
+        row.get("credential_id"),
         REQUEUE_REASON,
         &json!({(PAYLOAD_KEY): retry}),
     )
-    .await?;
+    .await?
+    {
+        return Ok(None);
+    }
     info!(
         %project_id,
         %job_id,

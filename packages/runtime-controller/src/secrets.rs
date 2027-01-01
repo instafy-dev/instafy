@@ -1520,6 +1520,11 @@ async fn agent_secrets(
     let payload: JsonValue = row.get::<_, PgJson<JsonValue>>("payload").0;
     let credential_id: Option<Uuid> = row.get("credential_id");
     let intent: Option<String> = row.get("intent");
+    if credential_id.is_none()
+        && crate::dispatch::dispatch_requires_ai_access(intent.as_deref().unwrap_or_default())
+    {
+        crate::project_ai_policy::require_managed_ai(&transaction, &project_id).await?;
+    }
     let touch = body.touch.unwrap_or(true);
 
     // The operator-bound worker takes no project secrets, per-agent overrides

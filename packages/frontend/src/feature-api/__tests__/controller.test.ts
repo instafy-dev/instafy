@@ -11,6 +11,8 @@ describe("feature-api/controller runtime surface", () => {
   // run there.
   it("exports the controller client and project provider helpers", { timeout: 30_000 }, async () => {
     const namespace = await import("../controller");
+    expect(typeof namespace.openAutomationReportReceipt).toBe("function");
+    expect(typeof namespace.waitForAutomationReportReceipt).toBe("function");
     expect(typeof namespace.controllerClient).toBe("object");
     expect(typeof namespace.getProjectIntegrationByProvider).toBe("function");
     expect(typeof namespace.getProjectProviderSelectedDevice).toBe("function");

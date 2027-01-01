@@ -1741,6 +1741,57 @@ final class AppUITests: XCTestCase {
     }
   }
 
+  private func typeInEmptyChat(_ text: String) -> XCUIApplication {
+    let app = launchApp()
+    waitForStudio(app)
+    let input = chatInputElement(app)
+    XCTAssertTrue(input.waitForExistence(timeout: 10))
+    XCTAssertFalse(chatSendControlElement(app).exists)
+    XCTAssertFalse(app.keyboards.firstMatch.exists)
+    input.tap()
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+    app.typeText(text)
+    XCTAssertTrue(chatSendControlElement(app).waitForExistence(timeout: 3))
+    return app
+  }
+
+  // Start in a saved chat with no draft and the software keyboard enabled.
+  func testTapEmptyChatComposer() {
+    typeInEmptyChat("x").typeText(XCUIKeyboardKey.delete.rawValue)
+  }
+
+  // scripts/test-ios-chat.sh embeds a saved chat that samples every WebKit frame.
+  func testLongChatKeyboard() throws {
+    try XCTSkipUnless(ProcessInfo.processInfo.environment["INSTAFY_IOS_CHAT_FIXTURE"] == "1")
+    let device = XCUIDevice.shared
+    device.orientation = .portrait
+    defer { device.orientation = .portrait }
+    let app = typeInEmptyChat(String(repeating: "A draft that wraps. ", count: 6))
+    let keyboard = app.keyboards.firstMatch
+    // Turn straight back before Capacitor finishes the first wide resize.
+    // Then repeat, this time waiting for the keyboard in each orientation.
+    let turnBack = Date().addingTimeInterval(0.5)
+    device.orientation = .landscapeLeft
+    RunLoop.current.run(until: turnBack)
+    for (orientation, marker) in [(UIDeviceOrientation.portrait, "Quick return"),
+                                  (.landscapeLeft, "Landscape keyboard"),
+                                  (.portrait, "Portrait keyboard")] {
+      device.orientation = orientation
+      XCTAssertTrue(app.staticTexts[marker].waitForExistence(timeout: 8))
+      XCTAssertTrue(keyboard.exists)
+      let send = chatSendControlElement(app)
+      XCTAssertTrue(send.isHittable)
+      let frame = send.frame
+      XCTAssertTrue(app.frame.contains(frame), "Send outside the app after \(marker): \(frame)")
+      XCTAssertLessThanOrEqual(frame.maxY, keyboard.frame.minY)
+    }
+    app.webViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+    XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+    let result = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Keyboard check'")).firstMatch
+    XCTAssertTrue(result.waitForExistence(timeout: 5))
+    XCTAssertEqual(result.label, "Keyboard check passed")
+  }
+
   func testCaptureMobileLayoutSurfaces() throws {
     let device = XCUIDevice.shared
     device.orientation = .portrait

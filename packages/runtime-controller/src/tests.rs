@@ -1974,6 +1974,10 @@ async fn create_runtime_spread_scope_tables(client: &tokio_postgres::Client) -> 
                 decreased_at timestamptz NOT NULL,
                 updated_at timestamptz NOT NULL DEFAULT now()
             );
+            CREATE TEMP TABLE project_ai_policies (
+                project_id uuid PRIMARY KEY,
+                allow_managed_ai boolean NOT NULL DEFAULT true
+            );
             CREATE TEMP TABLE project_multi_agent_settings (
                 project_id uuid PRIMARY KEY,
                 max_agents_per_plan integer NOT NULL DEFAULT 64,
@@ -14092,6 +14096,10 @@ async fn a_job_a_stop_cancels_while_a_lease_waits_is_not_leased() -> anyhow::Res
                 last_rate_limited_at timestamptz NOT NULL,
                 decreased_at timestamptz NOT NULL,
                 updated_at timestamptz NOT NULL DEFAULT now()
+            );
+            CREATE TABLE project_ai_policies (
+                project_id uuid PRIMARY KEY,
+                allow_managed_ai boolean NOT NULL DEFAULT true
             );
             CREATE TABLE project_multi_agent_settings (
                 project_id uuid PRIMARY KEY,

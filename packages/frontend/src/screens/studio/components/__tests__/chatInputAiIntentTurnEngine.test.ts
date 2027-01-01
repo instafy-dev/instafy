@@ -7,6 +7,7 @@ import { resolveChatComposerAffordances } from "../chatComposerAffordances";
 import {
   firstAgentOffTurnEngines,
   messageRunsOnTurnEngines,
+  targetsHaveOwnAi,
   resolveChatInputRequiresAi,
   resolveToolSetupBlocker,
 } from "../chatInputAiIntent";
@@ -37,6 +38,16 @@ afterAll(() => registerTurnEngines(applicationEngines));
 describe("firstAgentOffTurnEngines", () => {
   const agentByHandle = new Map<string, Agent>([["octo", onDefaultAi], ["claude", onEngine], ["reviewer", onOwnConnection]]);
   const first = (...targetAgentHandles: string[]) => firstAgentOffTurnEngines({ targetAgentHandles, agentByHandle });
+
+  it("recognizes pinned personal accounts only when every agent can work without a default", () => {
+    const saved = [{ id: onOwnConnection.credentialId! }];
+    expect(targetsHaveOwnAi(["reviewer"], agentByHandle, saved)).toBe(true);
+    expect(targetsHaveOwnAi(["claude", "reviewer"], agentByHandle, saved)).toBe(true);
+    expect(targetsHaveOwnAi(["reviewer"], agentByHandle, [])).toBe(false);
+    expect(targetsHaveOwnAi(["reviewer", "octo"], agentByHandle, saved)).toBe(false);
+    expect(targetsHaveOwnAi(["other"], agentByHandle, saved)).toBe(false);
+    expect(targetsHaveOwnAi([], agentByHandle, saved)).toBe(false);
+  });
 
   it("is the first of a message's agents that an engine chosen here can be the AI of", () => {
     expect(first("octo")).toBe(onDefaultAi);

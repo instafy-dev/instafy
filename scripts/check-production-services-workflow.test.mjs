@@ -7,7 +7,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { checkGitEdgeImage } from "./check-git-edge-image.mjs";
-import { extractDockerPushDigest } from "./lib/dockerPushDigest.mjs";
+import { extractDockerPushDigest, isRetryableBlobFailure } from "./lib/dockerPushDigest.mjs";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "..");
 const workflowPath = path.join(
@@ -341,6 +341,53 @@ test("reject other images, ambiguous exits and old or incomplete acknowledgement
   }
 });
 
+test("retry only a complete Docker unknown-blob response after layer progress", () => {
+  const progress = [
+    "The push refers to repository [ghcr.io/instafy-dev/instafy-runtime-agent]",
+    "0123456789ab: Preparing",
+    "123456789abc: Waiting",
+    "0123456789ab: Pushed",
+    "123456789abc: Layer already exists",
+  ].join("\n") + "\n";
+  const missing = "manifest blob unknown: blob unknown to registry";
+  const block = "errors:\n" + (missing + "\n").repeat(18);
+  for (const error of ["unknown blob", block, "errors:\n" + missing]) {
+    assert.equal(isRetryableBlobFailure(error), true);
+    assert.equal(isRetryableBlobFailure(progress + error + "\n"), true);
+    assert.equal(isRetryableBlobFailure((progress + error + "\n").replaceAll("\n", "\r\n")), true);
+  }
+  for (const error of [
+    "", "errors:", "unknown blobs", missing, "denied\nunknown blob",
+    "errors:\n" + missing + " ", "errors:\n" + missing + "\nunauthorized",
+    "errors:\nunauthorized\n" + missing, "denied\n" + block,
+    block + "unexpected EOF", block + "unknown blob", block + block,
+    "errors:\n" + missing + "\n\n" + missing,
+    "digest: sha256:" + "0".repeat(64) + " size: 12\n" + block,
+  ]) {
+    assert.equal(isRetryableBlobFailure(progress + error + "\n"), false, error);
+  }
+});
+
+test("the push log command distinguishes retry eligibility from a successful digest", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "docker-push-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "attempt.log");
+  const run = (...args) => spawnSync(process.execPath, [
+    path.join(repositoryRoot, "scripts/lib/dockerPushDigest.mjs"), ...args, file,
+  ], { encoding: "utf8" });
+  fs.writeFileSync(file, "errors:\nmanifest blob unknown: blob unknown to registry\n");
+  const retry = run("--retryable");
+  assert.equal(retry.status, 0);
+  assert.equal(retry.stdout, "");
+  assert.equal(run().status, 1);
+  fs.writeFileSync(file, "denied\nunknown blob\n");
+  assert.equal(run("--retryable").status, 1);
+  const digest = "sha256:" + "a".repeat(64);
+  fs.writeFileSync(file, "tag: digest: " + digest + " size: 12\n");
+  assert.equal(run("--retryable").status, 1);
+  assert.equal(run().stdout, digest + "\n");
+});
+
 test("both image workflows parse the tagged digest line emitted by docker push", () => {
   const realisticPushOutput = [
     "The push refers to repository [ghcr.io/instafy-dev/instafy-runtime-agent]",
@@ -395,13 +442,13 @@ test("image publication retries only the same scanned bytes and waits for GHCR v
     );
     assert.match(
       source,
-      /terminal_error="\$\([\s\S]*tr -d '\\r' < "\$attempt_log"[\s\S]*awk 'NF \{ terminal = \$0 \} END \{ print terminal \}'[\s\S]*\)"/u,
-      `${name} must normalize only the terminal provider response`,
+      /else\s+push_status=\("\$\{PIPESTATUS\[@\]\}"\)\s+fi/u,
+      name + " must capture both exit codes immediately after failure",
     );
     assert.match(
       source,
-      /if \[\[ "\$terminal_error" != "unknown blob" \]\]; then[\s\S]*GHCR push failed with a non-retryable response\.[\s\S]*exit 1/u,
-      `${name} must fail closed instead of retrying unrelated push errors`,
+      /if \(\( push_status\[0\] != 1 \|\| push_status\[1\] != 0 \)\) \|\|\s+! node scripts\/lib\/dockerPushDigest\.mjs --retryable "\$attempt_log"; then\s+echo "[^"]+non-retryable response\."\s+exit 1/u,
+      name + " must refuse interrupted pushes, incomplete logs and unrelated errors",
     );
     assert.match(source, /GHCR rejected all bounded attempts/u, name);
     assert.match(

@@ -689,7 +689,7 @@ test("a web search's fact keeps the search's day in its label and its article's 
 
 // A comparison of three laptops with 4 of 15 values found (each CPU, one battery). On a phone every row listed every
 // column with its label and "Unknown" ("Unknown · Two independent reviews not checked"): a stack of unknowns, while the
-// wide table held the same gaps tidily. A phone's row shows the values found, each with its source line, and the page
+// wide table held the same gaps tidily. A phone's row shows the values found, each with its source, and the page
 // names the rest once, in the columns' order, under "Still to confirm"; the table, the ids, the order and Details are
 // as they were.
 const MAKER = (v, ref) => ({ v, src: "Maker", url: `https://maker.example/${ref}`, date: DAY, viewer: "server fetch" });
@@ -723,22 +723,26 @@ test("compare on a phone: a row shows the values found with their sources and na
       "How each holds up after a year",
     ], `${width}px: "Still to confirm" names what rows are missing, once for rows missing the same, then data.json's own`);
     assert.doesNotMatch(list.textContent, /Unknown|not checked/i, `${width}px: no stack of unknowns, and no row says it again`);
-    // the values found, each with its source line, under its column's label
+    // Two pages read on the same day share one caption. Each label links to its own page.
     const found = (li) => (li.querySelector("dl.facts")?.children ?? []).map((d) => `${d.querySelector("dt").textContent}: ${d.querySelector("dd").textContent}`);
-    assert.deepEqual(found(cards[0]).map((t) => t.replace(/ 2026 on/, " on")), [
-      "CPU: Chip Ultra Series 3 · checked 27 Oct on maker.example ↗",
-      "Battery: Up to 20 hours (the maker's claim) · checked 27 Oct on maker.example ↗",
-    ], `${width}px: what was found, with its page and day`);
+    assert.deepEqual(found(cards[0]), [
+      "CPU ↗: Chip Ultra Series 3",
+      "Battery ↗: Up to 20 hours (the maker's claim)",
+    ]);
+    assert.deepEqual(cards[0].querySelectorAll("dt").map(dt => dt.querySelector("a").getAttribute("href")), [
+      "https://maker.example/pro", "https://maker.example/pro/battery",
+    ]);
+    assert.equal(cards[0].textContent.match(/Checked 27 Oct( 2026)? on maker\.example/g)?.length, 1);
     assert.deepEqual(found(cards[2]).map((t) => t.replace(/ 2026 on/, " on")), ["CPU: Other Chip AI 300 Series · checked 27 Oct on maker.example ↗"]);
     assert.equal(cards[0].querySelectorAll("button").filter((b) => b.textContent === "Details").length, 1, `${width}px: Details stays`);
     assert.match(document.getElementById("notes").textContent, /^Still to confirm\s*Maker Laptop Pro: Weight/);
   }
   // the wide table keeps a cell per column, and each gap says only "Unknown": "Still to confirm" says the rest once
   const { document } = await draw("compare", laptopsData(), { width: 1280 });
-  const cells = (ref) => document.querySelectorAll("tr[data-ref]").find((tr) => tr.getAttribute("data-ref") === ref).querySelectorAll("td").map((td) => td.textContent.replace(/ 2026 on/, " on"));
+  const cells = (ref) => document.querySelectorAll("tr[data-ref]").find((tr) => tr.getAttribute("data-ref") === ref).querySelectorAll("td").map((td) => td.textContent.replace(/ 2026\b/, ""));
   assert.deepEqual(cells("option:pro").slice(1), [
-    "Chip Ultra Series 3 · checked 27 Oct on maker.example ↗",
-    "Up to 20 hours (the maker's claim) · checked 27 Oct on maker.example ↗",
+    "Chip Ultra Series 3 · 27 Oct ↗",
+    "Up to 20 hours (the maker's claim) · 27 Oct ↗",
     "Unknown", "Unknown", "Unknown", "Details",
   ]);
   assert.deepEqual(cells("option:air").slice(2), ["Unknown", "Unknown", "Unknown", "Unknown", ""]);
@@ -749,6 +753,33 @@ test("compare on a phone: a row shows the values found with their sources and na
     "How each holds up after a year",
   ]);
   assert.equal(document.getElementById("missing"), null, "nothing under the headline");
+});
+
+test("restoring app.js with an older site.js keeps the individual citations and details", async () => {
+  for (const [starter, width] of [["compare", 375], ["compare", 1280], ["ranked", 375]]) {
+    const data = JSON.parse(fs.readFileSync(new URL(starter + "/data.json", STARTERS), "utf8"));
+    APP.restored = "delete site.factSource; delete site.factGrid;\n" + APP[starter];
+    try {
+      const { document } = await draw("restored", data, { width, search: "?open=option-a" });
+      assert.match(document.querySelector(".more").textContent, /Black, white · checked 17 Oct( 2026)? on example\.com/);
+      if (starter === "compare") assert.match(rowText(document, "option:option-a"), /8\.9 oz · checked 17 Oct( 2026)? on example\.com/);
+    } finally { delete APP.restored; }
+  }
+});
+
+test("compare shares a page only for its own values and a site only for direct reads", async () => {
+  const data = laptopsData();
+  const facts = data.items[0].facts;
+  facts.weight = MAKER("2 kg", "pro");
+  facts.battery.date = "2026-10-25";
+  const { document } = await draw("compare", data, { width: 1280 });
+  assert.match(document.getElementById("list").textContent, /Maker Laptop Pro \(CPU and Weight\): checked 27 Oct( 2026)? on maker\.example/);
+  assert.match(rowText(document, "option:pro"), /checked 25 Oct( 2026)? on maker\.example/);
+  facts.weight.url += "#weight";
+  const phone = async () => rowText((await draw("compare", data, { width: 375 })).document, "option:pro");
+  assert.match(await phone(), /CPU · 27 Oct.*Battery · 25 Oct.*Weight · 27 Oct.*Checked on maker\.example/);
+  facts.weight.viewer = "provider search";
+  assert.match(await phone(), /checked 27 Oct( 2026)? on maker\.example.*from a web search/);
 });
 
 // A comparison's lede, written before the check changed a cell, said "Two independent reviews were found for the 13 Pro

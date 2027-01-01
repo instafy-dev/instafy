@@ -118,7 +118,7 @@ test.describe("History UI (stateless gateway)", () => {
     await page.getByTestId("history-show-more").focus();
     await page.keyboard.press("Enter");
     await expect.poll(async () => await historyRows(page).count(), { timeout: 30_000 }).toBeGreaterThan(20);
-    await expect(historyRows(page).nth(20).getByTestId("source-control-history-review")).toBeFocused();
+    await expect(historyRows(page).nth(20).getByTestId("source-control-history-toggle")).toBeFocused();
     await expect(page.getByTestId("history-status")).toHaveText(/^Loaded \d+ more saved versions?\.$/);
   });
 

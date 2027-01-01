@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
+import { KeyboardTurnContext } from "../../useStudioViewportState";
 import type { ChatMessage } from "../types";
 import { chatScrollRows, firstRowBelow } from "./chatScrollRows";
 import "./DeferredChatMessageRow.css";
@@ -41,7 +42,7 @@ type RowObserver = {
 function createRowObserver(enabled: boolean): RowObserver {
   const rows = new Map<Element, { update: (visible: boolean) => void; measure: MeasureBody; enteredAt?: number }>();
   const recent = new Set<Element>();
-  const pending = new Set<HTMLElement>();
+  const pending = new Map<Element, "mount" | "resize">();
   let intersection: IntersectionObserver | null = null;
   let scroller: HTMLElement | null = null;
   let previousTop = 0;
@@ -56,6 +57,7 @@ function createRowObserver(enabled: boolean): RowObserver {
     // order and synchronously mount just the destination before paint.
     const start = firstRowBelow(ordered, viewport.top);
     if (!start) return;
+    const atBottom = Math.abs(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop) <= 1;
     flushSync(() => {
       for (let i = start.index; i < ordered.length; i++) {
         const node = ordered[i];
@@ -64,26 +66,34 @@ function createRowObserver(enabled: boolean): RowObserver {
         if (node.hasAttribute("data-chat-row-deferred")) rows.get(node)?.update(true);
       }
     });
+    // After narrowing the column, a jump to the end can reveal taller rows.
+    if (atBottom && scroller) scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
   };
   let resize: ResizeObserver | null = null;
   let observingWindowResize = false;
   let measurementFrame: number | null = null;
   let resized = false;
-  const measurePending = () => {
-    if (measurementFrame !== null) cancelAnimationFrame(measurementFrame);
-    measurementFrame = null;
+  const measurePending = (onFrame = false) => {
     // ResizeObserver tracks already mounted shells. A draft keystroke or
     // unrelated parent render should not measure the entire transcript.
     if (resized || !resize) {
       for (const row of rows.values()) row.measure();
+      pending.clear();
     } else {
-      for (const node of pending) rows.get(node)?.measure();
+      for (const [node, reason] of pending) {
+        if (reason === "resize" && !onFrame) continue;
+        rows.get(node)?.measure();
+        pending.delete(node);
+      }
     }
-    pending.clear();
     resized = false;
+    if (!pending.size && measurementFrame !== null) {
+      cancelAnimationFrame(measurementFrame);
+      measurementFrame = null;
+    }
   };
   const scheduleMeasurement = () => {
-    if (measurementFrame === null) measurementFrame = requestAnimationFrame(measurePending);
+    measurementFrame ??= requestAnimationFrame(() => measurePending(true));
   };
   const handleWindowResize = () => {
     resized = true;
@@ -132,11 +142,22 @@ function createRowObserver(enabled: boolean): RowObserver {
         }, { root, rootMargin: `${OVERSCAN_PX}px 0px` });
       }
       if (!resize && typeof ResizeObserver !== "undefined") {
+        const ios = enabled && Capacitor.getPlatform() === "ios";
         resize = new ResizeObserver((entries) => {
           const viewport = enabled && root?.getBoundingClientRect();
           for (const entry of entries) {
             const row = rows.get(entry.target);
             if (!row) continue;
+            // A sidebar resize changes every shell's width. Keep its estimated
+            // height until the body returns to overscan and can reflow.
+            if (entry.target.getAttribute("data-chat-row-deferred") === "true") {
+              // WebKit can resize before announcing a keyboard turn.
+              if (ios) {
+                pending.set(entry.target, "resize");
+                scheduleMeasurement();
+              }
+              continue;
+            }
             const rect = row.measure();
             // A width change can require one eager remeasurement even when
             // IntersectionObserver's visibility threshold did not change.
@@ -149,7 +170,7 @@ function createRowObserver(enabled: boolean): RowObserver {
         });
       }
       rows.set(node, { update, measure });
-      pending.add(node);
+      pending.set(node, "mount");
       scheduleMeasurement();
       if (intersection) intersection.observe(node);
       else update(true);
@@ -256,12 +277,20 @@ export function DeferredChatMessageRow({ message, layoutKey, eager, eligible, ta
   const context = useContext(DeferredRowsContext);
   const nodeRef = useRef<HTMLDivElement | null>(null);
   const cached = measurements.get(message);
-  const validMeasurement = cached?.layoutKey === layoutKey && cached.viewportWidth === window.innerWidth
+  // Rebuilding hundreds of offscreen bodies on the first width change
+  // can stall the composer behind the moving iPhone keyboard.
+  const turning = useContext(KeyboardTurnContext);
+  // Keep the observers attached when the turn starts.
+  const turningRef = useRef(turning);
+  useLayoutEffect(() => { turningRef.current = turning; }, [turning]);
+  const viewportWidth = turning && cached ? cached.viewportWidth : window.innerWidth;
+  const validMeasurement = cached?.layoutKey === layoutKey && cached.viewportWidth === viewportWidth
     ? cached : null;
   // Paint the opening window immediately, even on a warm mount. Once the
   // observer confirms a row is outside that window it can be deferred like
   // any other row. Otherwise the opening and current windows both stay live.
-  const observationKey = eager ? `opening:${layoutKey}` : layoutKey;
+  // Reobserve the settled width even when a row stayed outside the viewport.
+  const observationKey = `${eager ? "opening:" : ""}${layoutKey}:${viewportWidth}`;
   const [offscreenLayout, setOffscreenLayout] = useState(() => !eager && validMeasurement ? observationKey : null);
   const reserveHeight = Boolean(context?.enabled && eligible && !targeted && !highlighted &&
     offscreenLayout === observationKey && validMeasurement);
@@ -282,7 +311,7 @@ export function DeferredChatMessageRow({ message, layoutKey, eager, eligible, ta
 
   const measure = useCallback(() => {
     const node = nodeRef.current;
-    if (!node) return null;
+    if (!node || (turningRef.current && node.dataset.chatRowDeferred)) return null;
     const rect = node.getBoundingClientRect();
     if (node.dataset.chatRowDeferred) {
       const previous = measurements.get(message);

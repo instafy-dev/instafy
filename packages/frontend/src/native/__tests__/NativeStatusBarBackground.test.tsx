@@ -24,14 +24,14 @@ describe("NativeStatusBarBackground", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  it.each(["web", "ios"])("leaves %s status-area ownership unchanged", async platform => {
-    vi.mocked(Capacitor.getPlatform).mockReturnValue(platform);
+  it("leaves the web status area alone", async () => {
+    vi.mocked(Capacitor.getPlatform).mockReturnValue("web");
     await act(async () => root.render(<NativeStatusBarBackground />));
     expect(findBackdrop()).toBeNull();
   });
 
-  it("paints outside route clipping without adding an accessible control", async () => {
-    vi.mocked(Capacitor.getPlatform).mockReturnValue("android");
+  it.each(["ios", "android"])("paints the %s status area outside route clipping without adding an accessible control", async platform => {
+    vi.mocked(Capacitor.getPlatform).mockReturnValue(platform);
     await act(async () => root.render(<div style={{ overflow: "hidden", isolation: "isolate" }}><NativeStatusBarBackground /></div>));
     const backdrop = findBackdrop()!;
     expect(backdrop.parentElement).toBe(document.body);

@@ -18,7 +18,7 @@ async function mountSidebar(page: Page) {
       const [open, setOpen] = React.useState(true);
       const [workspaceOpen, setWorkspaceOpen] = React.useState(false);
       const workspaceTrigger = React.useRef(null);
-      return open ? h(StudioMobileSidebarOverlay, { onClose: () => setOpen(false) },
+      return h(StudioMobileSidebarOverlay, { isOpen: open, onClose: () => setOpen(false) },
         h("nav", { "data-testid": "sidebar-controls", style: {
           width: "256px", height: "100%", display: "flex", flexDirection: "column",
         } },
@@ -31,7 +31,7 @@ async function mountSidebar(page: Page) {
             open: workspaceOpen, desktop: false, portalTarget: null, triggerRef: workspaceTrigger,
             onClose: () => setWorkspaceOpen(false),
           }, h("button", null, "Test space")),
-        )) : h("p", null, "Closed");
+        ));
     }
     createRoot(document.getElementById("root")).render(h(Fixture));`;
   const html = `<!doctype html><html><head><meta charset="utf-8" />
@@ -52,6 +52,33 @@ async function mountSidebar(page: Page) {
   await page.goto(FIXTURE_PATH);
   await expect(page.getByTestId("mobile-sidebar-surface")).toBeVisible();
 }
+
+test("the iPhone sidebar slides in and back out before dismissal", async ({ page }) => {
+  await page.setViewportSize({ width: 393, height: 852 });
+  await page.addInitScript(() => {
+    Object.assign(window, { CapacitorCustomPlatform: { name: "ios" } });
+    document.addEventListener("transitionrun", event => {
+      const panel = event.target as HTMLElement;
+      if (panel.dataset.testid === "mobile-sidebar-surface" && event.propertyName === "transform") {
+        document.body.dataset[panel.hasAttribute("data-exiting") ? "closing" : "opening"] =
+          getComputedStyle(panel.parentElement!).opacity;
+      }
+    });
+  });
+  await mountSidebar(page);
+  await expect(page.locator("body")).toHaveAttribute("data-opening", "1");
+  const panel = page.getByTestId("mobile-sidebar-surface");
+  await expect(panel).toHaveCSS("transform", "none");
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await expect(page.locator("body")).toHaveAttribute("data-closing", "1");
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.reload();
+  await expect(panel).toHaveCSS("transition-duration", "0s");
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+});
 
 test("Escape returns from the mobile workspace drill-in before dismissing navigation", async ({ page }) => {
   await page.setViewportSize({ width: 393, height: 852 });

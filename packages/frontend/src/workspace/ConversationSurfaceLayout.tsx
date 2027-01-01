@@ -39,6 +39,7 @@ const CLOSE_ON_HOVER_CLASS = "pointer-fine:opacity-0 pointer-fine:group-hover/vi
 type ConversationSurfaceTabsProps = {
   presentation?: "header" | "composer";
   chatPanelId: string;
+  chatNavigation?: ReactNode;
   chatActions?: ReactNode;
   resources: ConversationSurface[];
   activeId: string;
@@ -51,7 +52,7 @@ type ConversationSurfaceTabsProps = {
 };
 
 export function ConversationSurfaceTabs({
-  chatPanelId, chatActions, resources, activeId, resourceId, split, wide, ratio, onSelect, onSplitChange, presentation = "header",
+  chatPanelId, chatActions, chatNavigation, resources, activeId, resourceId, split, wide, ratio, onSelect, onSplitChange, presentation = "header",
 }: ConversationSurfaceTabsProps) {
   const besideComposer = presentation === "composer";
   const tabPreset = besideComposer ? "contained" : "underline";
@@ -116,10 +117,12 @@ export function ConversationSurfaceTabs({
         className={`mr-1 text-inherit ${selected === view.id ? "" : CLOSE_ON_HOVER_CLASS}`} /> : null}
     </div>
   ));
-  return resources.length || chatActions ? (
-    <div ref={toastClearance} className={`flex min-w-0 shrink-0 items-center ${besideComposer ? "w-fit max-w-full self-start py-1" : `border-b border-slate-200/70 bg-white ${DARK_DIVIDER_BORDER_CLASS} ${DARK_PANEL_BG_CLASS}`}`} data-testid="conversation-subtabs" data-presentation={presentation} data-browser-session-safe-zone="true">
+  const divider = resources.length ? `border-b border-slate-200/70 ${DARK_DIVIDER_BORDER_CLASS}` : "";
+  return resources.length || chatActions || chatNavigation ? (
+    <div ref={toastClearance} className={`flex min-w-0 shrink-0 items-center ${besideComposer ? "w-fit max-w-full self-start py-1" : `${divider} bg-white ${DARK_PANEL_BG_CLASS}`}`} data-testid="conversation-subtabs" data-presentation={presentation} data-browser-session-safe-zone="true">
       {split || !resources.length ? <div data-testid="conversation-chat-toolbar" className="flex min-w-0 shrink-0 items-center gap-1.5 px-4 text-xs text-slate-500 dark:text-slate-400" style={{ width: split ? `calc((1 - var(--conversation-resource-ratio, ${ratio})) * 100%)` : "100%" }}>
-        <ChatBubble className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span>Chat</span><div className="ml-auto">{chatActions}</div>
+        {split ? <><ChatBubble className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span>Chat</span></> : chatNavigation}
+        <div className="ml-auto shrink-0">{chatActions}</div>
       </div> : null}
       <div hidden={!resources.length} className={`flex min-w-0 flex-1 items-center ${pinChat ? "sm:gap-1" : ""}`} role="tablist" aria-label="Conversation views">
         {pinChat ? items[0] : null}

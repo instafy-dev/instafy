@@ -44,6 +44,7 @@ on:
       - "packages/runtime-agent/Cargo.toml"
       - "packages/runtime-agent/Cargo.lock"
       - "packages/runtime-contracts/Cargo.toml"
+      - "packages/git-service/Cargo.toml"
       - "packages/origin-http-server/Cargo.toml"
       - "packages/openai-proxy-server/Cargo.toml"
       - "packages/runtime-provider-core/Cargo.toml"

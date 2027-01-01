@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { fixtureEnvironment, policyScriptNames } from "./shared-browser-cobrowsing-e2e.mjs";
+import { fixtureEnvironment, installFixturePlaywright, policyScriptNames } from "./shared-browser-cobrowsing-e2e.mjs";
 
 // Real-browser proof that a page's reading says what it cannot read, and what
 // a person sees chosen or turned off, so Octo never has to guess. The
@@ -41,8 +41,8 @@ import { fixtureEnvironment, policyScriptNames } from "./shared-browser-cobrowsi
 // 6. Password, card and one-time-code fields inside a frame or a shadow root
 //    never reach the reading with what they hold, a key in a shadow root's
 //    read-only field still makes the page a secret screen, as does a key in a
-//    control's name the list leaves out, and a code drawn in boxes of their
-//    own is masked.
+//    control's name the list leaves out, even when the page overrides its
+//    selector. A code drawn in boxes of their own is masked.
 // 7. A click acts on the control itself: a section a page marks open is no
 //    control, and a click whose middle lands on a form's button or a frame
 //    inside the control is refused, sending and asking nothing.
@@ -179,7 +179,6 @@ const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url))
 const frontendRequire = createRequire(path.join(repositoryRoot, "packages/frontend/package.json"));
 const playwrightRequire = createRequire(frontendRequire.resolve("@playwright/test"));
 const { chromium } = playwrightRequire("playwright");
-const playwrightDirectory = fs.realpathSync(path.dirname(playwrightRequire.resolve("playwright/package.json")));
 const executablePath = chromium.executablePath();
 // Retained with the co-browsing fixture's results, whose CI step runs this one.
 const resultDirectory = path.join(repositoryRoot, "packages/frontend/test-results/browser-ci/shared-cobrowsing");
@@ -437,6 +436,15 @@ const ORDER = `<h1>Order</h1><form action="/order" method="post">
 <label>Email <input name="email"></label><label>Notes <textarea name="notes"></textarea></label><button type="submit">Place order</button></form>`;
 const LINKS = `<h1>Stops</h1>${Array.from({ length: STOPS }, (_, index) =>
   `<p><a href="/stop/${index + 1}">Stop ${index + 1}</a></p>`).join("")}<p><a href="/stops?page=2">Next page</a></p>`;
+// After scrolling past the first thousand seats (every tenth hidden), the
+// last block still has a full reading of disabled seats before the free ones.
+const DENSE_SEATS = `<main>${Array.from({ length: 1_000 }, (_, index) =>
+  `<div${index % 10 === 9 ? " hidden" : ""}><button>Seat ${index + 1}</button></div>`).join("")}
+<section style="min-height:100vh;margin-top:24px">
+<div style="display:grid;grid-template-columns:repeat(16,1fr)">${"<button disabled>Taken</button>".repeat(200)}</div>
+${"<div>".repeat(16)}<button>Seat A</button><button>Seat B</button><button>Seat C</button>${"</div>".repeat(16)}
+<p id="picked"></p></section></main>
+<script>document.addEventListener("click", (event) => document.getElementById("picked").append(event.target.textContent));</script>`;
 // Sign-in, card and code fields inside another site's frame and inside a
 // shadow root, each holding a value; and a page that shows a key in a shadow
 // root's read-only field.
@@ -457,6 +465,16 @@ const KEY_NAME = `<h1>Deploy settings</h1><p>Project alpha</p><button aria-label
 ${Array.from({ length: 250 }, (_, index) => `<p><a href="/deploy/${index + 1}">Deploy ${index + 1}</a></p>`).join("")}`;
 const CODE_BOXES = `<h1>Sign in</h1><p>Your sign-in code</p>
 <div style="display:flex;gap:8px"><span>${CODE.slice(0, 3)}</span><span>${CODE.slice(3)}</span></div><p>It expires in 10 minutes.</p>`;
+// The slotted button is the host's light child. The two shadow roots
+// contribute controls before the next sibling in the document.
+const SHADOW_ORDER = `<button>Sunday</button><div id="week"><button>Monday</button></div>
+<button>Friday</button><p id="picked"></p>
+<script>
+const week = document.getElementById("week").attachShadow({ mode: "open" });
+week.innerHTML = '<slot></slot><button>Tuesday</button><div></div><button>Thursday</button>';
+week.querySelector("div").attachShadow({ mode: "open" }).innerHTML = "<button>Wednesday</button>";
+document.addEventListener("click", (event) => document.getElementById("picked").append(event.composedPath()[0].textContent));
+</script>`;
 // A section a page marks open as its toggle is, a control around a form's
 // button that fills it, and one around another site's frame.
 const SECTIONS = `<h1>Account</h1>
@@ -754,6 +772,8 @@ const DRAWS = `<h1>Journey planner</h1>
 <button type="button" onclick="setTimeout(() => { document.getElementById('route').textContent = 'Route: Line A towards Senhor de Matosinhos, 5 stops'; }, 5000)">Plan the slow way</button>
 <button type="button" onclick="document.getElementById('route').textContent = 'Fares: Z2 1.40 euros'">Show fares</button>
 <button type="button">Check for delays</button>
+<button type="button" onclick="setTimeout(() => { document.getElementById('route').textContent = 'Loading'; }, 330); setTimeout(() => { document.getElementById('route').textContent = 'Route ready'; }, 690)">Two stages</button>
+<button type="button" onclick="setTimeout(() => location.assign('/reading/visit'), 330)">Delayed visit</button>
 <button type="button" onclick="window.scrollTo(0, document.body.scrollHeight)">Go to the end</button>
 <a href="/reading/visit">Plan your visit</a> <a href="/reading/draws">Start over</a></p>
 <p id="route"></p><div style="height:3000px"></div><p>End of the planner</p>`;
@@ -794,8 +814,9 @@ const DRAW_ROUTE = "setTimeout(() => { document.getElementById('route').textCont
 // A planner whose fields open their stop lists only as keys are pressed, as a
 // person types, never on a value set alone, and send nothing until its button
 // is pressed: "From" is a combobox that names its list and fills it 1.2 s
-// after the key (a site's answer); "To" names none, and its options show
-// 0.3 s after the key, under it.
+// after the key (a site's answer). "To" names none. Its shadow root and
+// options appear together near the end of the shorter 0.6 s wait.
+const HARBOUR_STOPS = ["Harbour", "Harbour (Metro)", ...Array.from({ length: 48 }, (_, index) => `Harbour Pier ${index + 1}`)];
 const KEY_LISTS = `<h1>Journey planner</h1>
 <form action="/reading/journey" method="get">
 <p><label for="from">From</label><input id="from" name="from" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="from-stops" autocomplete="off"></p>
@@ -804,7 +825,7 @@ const KEY_LISTS = `<h1>Journey planner</h1>
 <div id="to-stops"></div>
 <p><button>Plan journey</button></p></form>
 <script>
-const STOPS = ["Central Station", "Central Square", "Old Central Park", "Harbour", "Harbour (Metro)", "Old Town"];
+const STOPS = ["Central Station", "Central Square", "Old Central Park", "Old Town", ...${JSON.stringify(HARBOUR_STOPS)}];
 const matching = (text) => STOPS.filter((stop) => stop.toLowerCase().includes(text.toLowerCase().slice(0, 4)));
 const from = document.getElementById("from");
 const fromStops = document.getElementById("from-stops");
@@ -820,8 +841,10 @@ const to = document.getElementById("to");
 to.addEventListener("keyup", () => {
   const text = to.value;
   setTimeout(() => {
-    document.getElementById("to-stops").innerHTML = matching(text).map((stop) => '<button type="button" role="option">' + stop + '</button>').join(" ");
-  }, 300);
+    const host = document.getElementById("to-stops");
+    const root = host.shadowRoot || host.attachShadow({ mode: "open" });
+    root.innerHTML = matching(text).map((stop) => '<button type="button" role="option">' + stop + '</button>').join(" ");
+  }, 500);
 });
 </script>`;
 // A stop list a planner draws under its field as a person types, which keeps
@@ -1031,7 +1054,8 @@ const ROW_KEYS = (keys) => `<h1>Developer settings</h1>${keys.slice(0, -1).map((
 // controls: an edit icon and a "+".
 const WITHHELD_ROWS = (key) => `<h1>Backup codes</h1><p>Each code works once.</p><pre><code>${key}</code></pre>
 <div><p><span>river stone</span></p><p><button type="button" class="icon-pencil"><svg width="16" height="16"><path d="M4 8h8"/></svg></button>
-<button type="button">+</button></p></div>`;
+<button type="button">+</button></p></div>
+${"<button hidden>Unavailable</button>".repeat(201)}`;
 // A planner whose field says it opens a list and names none, beside a "Sort
 // by" list: it draws its stops as a person types and other stops as the
 // pointer comes to them.
@@ -1410,6 +1434,7 @@ export async function runSharedBrowserPageReadingFixture() {
   let server;
   let context;
   try {
+    const playwrightDirectory = installFixturePlaywright(temporary, environment);
     // One server answers for both fixture sites and records each request.
     const requests = [];
     const answeredLate = new Set();
@@ -1446,11 +1471,13 @@ export async function runSharedBrowserPageReadingFixture() {
       "site.test /reading/essay": page("Essay", ESSAY),
       "site.test /reading/archive": page("Archive", ARCHIVE),
       "site.test /reading/links": page("Stops", LINKS),
+      "site.test /reading/dense-seats": page("Seats", DENSE_SEATS),
       "site.test /reading/order": page("Order", ORDER),
       "site.test /reading/secrets": page("Checkout", SECRETS),
       "site.test /reading/shadow-key": page("Settings", SHADOW_KEY),
       "site.test /reading/key-name": page("API keys", KEY_NAME),
       "site.test /reading/code-boxes": page("Sign in", CODE_BOXES),
+      "site.test /reading/shadow-order": page("Week", SHADOW_ORDER),
       "site.test /reading/sections": page("Account", SECTIONS),
       "site.test /reading/banner": page("Bookshop", BANNER("bookshop_consent")),
       "site.test /reading/banner-look": page("Bookshop", BANNER("bookshop_look_consent")),
@@ -1833,6 +1860,18 @@ export async function runSharedBrowserPageReadingFixture() {
     reading = await read("/reading/sign-in-off");
     assert.equal(control(reading, "Password").disabled, true);
     assert.deepEqual(reading.signIn?.fields, [control(reading, "Email").index], "A sign-in pause names a field turned off");
+    // The next reading of this same form must name and judge its controls
+    // anew, including which field the person can now fill.
+    await runPage.evaluate(() => {
+      document.querySelector('input[type="email"]').closest("label").hidden = true;
+      document.querySelector('input[type="password"]').disabled = false;
+      document.querySelector("button").textContent = "Continue";
+    });
+    reading = await ok("GET", "/v1/snapshot");
+    assert.ok(!reading.interactiveElements.some((entry) => entry.label === "Email" || entry.label === "Sign in"));
+    assert.equal(control(reading, "Continue").tag, "button");
+    assert.equal(control(reading, "Password").disabled, undefined);
+    assert.deepEqual(reading.signIn?.fields, [control(reading, "Password").index]);
     // More controls than the list holds: the taken seats make room for the
     // free ones and the page's button, and are counted.
     reading = await read("/reading/seats");
@@ -1937,6 +1976,27 @@ export async function runSharedBrowserPageReadingFixture() {
     assert.ok(bottom.interactiveElements.every((entry) => entry.label === "Next page" || Number(/^Stop (\d+)$/.exec(entry.label)?.[1]) > 600),
       `Controls scrolled past were listed: ${bottom.interactiveElements[0].label}`);
     assert.equal(bottom.omittedControls, STOPS + 1 - bottom.interactiveElements.length);
+    // A compact index at the end of a large page still acts on the exact
+    // control the reading named, through both kinds of omission.
+    await runPage.goto(`${sites().site}/reading/dense-seats`);
+    await runPage.evaluate(() => document.querySelector("section").scrollIntoView());
+    reading = await ok("GET", "/v1/snapshot");
+    assert.deepEqual(reading.interactiveElements.map((entry) => entry.label), ["Seat A", "Seat B", "Seat C"]);
+    assert.equal(reading.leftOut.hiddenByPage, 100);
+    assert.equal(reading.leftOut.listFull, 1_100);
+    assert.equal(reading.omittedControls, 1_200);
+    await ok("POST", "/v1/click", { index: control(reading, "Seat B").index, snapshotId: reading.snapshotId });
+    assert.equal(await runPage.locator("#picked").textContent(), "Seat B", "Only the middle free seat was clicked once");
+    // A custom element's labels getter belongs to the page's own world.
+    await runPage.evaluate(() => {
+      customElements.define("seat-picker", class extends HTMLElement {
+        get labels() { return [document.querySelector("#seat-label")]; }
+      });
+      document.querySelector("section").insertAdjacentHTML("afterbegin",
+        '<span id="seat-label">Pick seats</span><seat-picker tabindex="0" style="display:block;height:30px"></seat-picker>');
+    });
+    reading = await ok("GET", "/v1/snapshot");
+    assert.ok(reading.interactiveElements.some((entry) => entry.label === "Pick seats"), "The custom control lost its label");
     // A closed list's options never crowd a form's fields out of the list.
     reading = await read("/reading/order");
     assert.deepEqual(reading.interactiveElements.map((entry) => entry.label), ["City", "Email", "Notes", "Place order"]);
@@ -1964,12 +2024,35 @@ export async function runSharedBrowserPageReadingFixture() {
     assert.ok(!JSON.stringify(reading).includes(KEY_LIKE), "The key reached the reading");
     // A key only a control's name holds, first read with that control
     // scrolled past and left out of the list, still makes a secret screen.
+    // Load a fresh document each time so the first reading's withholding
+    // mark can't hide a missed control when the page filters its own queries.
+    for (const override of [false, true]) {
+      await runPage.goto(`${sites().site}/reading/key-name`);
+      await runPage.evaluate((override) => {
+        if (override) {
+          const query = document.querySelectorAll.bind(document);
+          document.querySelectorAll = (selector) => query(selector.includes("button") ? `:is(${selector}):not(button)` : selector);
+        }
+        window.scrollTo(0, document.documentElement.scrollHeight);
+      }, override);
+      reading = await ok("GET", "/v1/snapshot");
+      assert.equal(reading.secretScreen, true, "A key in a name the list left out made no secret screen");
+      assert.equal(reading.visibleText, "");
+      assert.ok(!JSON.stringify(reading).includes(KEY_LIKE), "The key reached the reading");
+      assert.equal(reading.interactiveElements.length + reading.omittedControls, 251, "The copy button was lost");
+    }
+    // A short list skips ranking but still checks a hidden control's name.
     await runPage.goto(`${sites().site}/reading/key-name`);
-    await runPage.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await runPage.evaluate(() => {
+      document.querySelector("button").hidden = true;
+      for (const link of document.querySelectorAll("a")) link.remove();
+    });
     reading = await ok("GET", "/v1/snapshot");
-    assert.equal(reading.secretScreen, true, "A key in a name the list left out made no secret screen");
+    assert.equal(reading.secretScreen, true, "The hidden button's name must withhold the page");
     assert.equal(reading.visibleText, "");
     assert.ok(!JSON.stringify(reading).includes(KEY_LIKE), "The key reached the reading");
+    assert.deepEqual(reading.interactiveElements, []);
+    assert.equal(reading.omittedControls, 1);
     // A code drawn in boxes of its own reads with a line break between its
     // groups, and is masked as one.
     reading = await read("/reading/code-boxes");
@@ -1977,6 +2060,11 @@ export async function runSharedBrowserPageReadingFixture() {
     assert.ok(!reading.visibleText.includes(CODE.slice(0, 3)), "A code in boxes of its own was read");
 
     // 7. A click acts on the control itself.
+    reading = await read("/reading/shadow-order");
+    assert.deepEqual(reading.interactiveElements.map((entry) => entry.label),
+      ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]);
+    await ok("POST", "/v1/click", { index: control(reading, "Wednesday").index, snapshotId: reading.snapshotId });
+    assert.equal(await runPage.locator("#picked").textContent(), "Wednesday", "The nested button alone was clicked once");
     reading = await read("/reading/sections");
     assert.deepEqual(
       reading.interactiveElements.map((entry) => entry.tag),
@@ -2467,6 +2555,15 @@ export async function runSharedBrowserPageReadingFixture() {
     assert.match(drawn.visibleText, /Route: Line D towards Hospital São João, 2 stops/u, "the click read the page before its route was drawn");
     // Every click says what it hit and what changed.
     assert.equal(drawn.done, 'Clicked "Plan journey": the page changed.');
+    // A temporary update between looks isn't a new document. Returning as
+    // soon as that update settles would report only "Loading".
+    reading = await read("/reading/draws");
+    const staged = await ok("POST", "/v1/click", { index: control(reading, "Two stages").index, snapshotId: reading.snapshotId });
+    assert.match(staged.visibleText, /Route ready/u);
+    reading = await read("/reading/draws");
+    const delayed = await ok("POST", "/v1/click", { index: control(reading, "Delayed visit").index, snapshotId: reading.snapshotId });
+    assert.equal(new URL(delayed.url).pathname, "/reading/visit");
+    assert.equal(delayed.done, 'Clicked "Delayed visit": a new page opened.');
     // b. One whose route comes 5 s after it reads that route itself: its
     // step looks for as long as the snapshot it once left to the turn, which
     // turns never took. One whose page still reads as it did 6 s on says so,
@@ -2619,10 +2716,11 @@ export async function runSharedBrowserPageReadingFixture() {
     );
     const typedToStop = await ok("POST", "/v1/type", { index: control(typedRefined, "To").index, snapshotId: typedRefined.snapshotId, text: "Harbour" });
     const toStops = typedToStop.interactiveElements.filter((entry) => entry.role === "option" && entry.tag === "button");
-    assert.deepEqual(toStops.map((entry) => entry.label), ["Harbour", "Harbour (Metro)"]);
+    assert.deepEqual(toStops.map((entry) => entry.label), HARBOUR_STOPS, "the late shadow list was missed or reordered");
+    const namedStops = toStops.slice(0, 4).map(({ label, index }) => `"${label}" (index ${index})`);
     assert.equal(
       typedToStop.done,
-      `Typed 7 characters into "To". A page's reading never shows typed text. 2 suggestions under "To": ${toStops.map((entry) => `"${entry.label}" (index ${entry.index})`).join(", ")}. Click one. Nothing was sent yet.`,
+      `Typed 7 characters into "To". A page's reading never shows typed text. 50 suggestions under "To": ${namedStops.join(", ")}, …. Click one. Nothing was sent yet.`,
       "a field that names no list did not name the options that came under it",
     );
     // A text that ends on a key of its own (a new line) is set, never typed:

@@ -1,5 +1,6 @@
-import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
+import { observeChatMotion } from "./observeChatMotion";
 import octoMarkGeometry from "../assets/octo-mark.geometry.json";
 import {
   OCTO_MOTION_PHASES,
@@ -8,6 +9,7 @@ import {
   getOctoArmMotionGeometry,
 } from "./octoMarkMotionGeometry";
 import { useOctoScrollMotionSnapshot } from "./OctoScrollMotionScope";
+import type { OctoScrollDeformation } from "./octoScrollPhysics";
 
 export {
   OctoScrollMotionScope,
@@ -155,6 +157,20 @@ type OctoMotionValues = {
 };
 
 let cachedMotionValues: OctoMotionValues | null = null;
+const canonicalTentacles = octoMarkGeometry.paths.slice(1);
+// The same scroll frame can drive both the speaker label and the avatar.
+// Share the SVG strings only for the lifetime of that immutable frame.
+const scrollPaths = new WeakMap<OctoScrollDeformation, readonly string[]>();
+
+function getScrollPaths(deformation: OctoScrollDeformation): readonly string[] {
+  const cached = scrollPaths.get(deformation);
+  if (cached) return cached;
+  const paths = canonicalTentacles.map((path, index) =>
+    applyOctoScrollDeformationToPath(path, index, deformation.arms[index]),
+  );
+  scrollPaths.set(deformation, paths);
+  return paths;
+}
 
 function getOctoMotionValues(): OctoMotionValues {
   if (cachedMotionValues) {
@@ -162,9 +178,7 @@ function getOctoMotionValues(): OctoMotionValues {
   }
 
   const values = {
-    tentacles: octoMarkGeometry.paths
-      .slice(1)
-      .map((_, index) => getTentacleMotionValues(index)),
+    tentacles: canonicalTentacles.map((_, index) => getTentacleMotionValues(index)),
     nodes: octoMarkGeometry.circles.map((_, index) => getNodeMotionValues(index)),
   };
   cachedMotionValues = values;
@@ -190,12 +204,20 @@ export function OctoMark({
   const prefersReducedMotion = usePrefersReducedMotion(
     motion === "thinking" || scrollReactive,
   );
-  const scrollMotion = useOctoScrollMotionSnapshot(
-    scrollReactive && !prefersReducedMotion,
-  );
-  const scrollActive =
-    scrollReactive && !prefersReducedMotion && scrollMotion.deformation.active;
-  const shouldThink = motion === "thinking" && !prefersReducedMotion;
+  // Chat can mount a gutter and an inline mark for the same speaker.
+  // Stop the SVG timeline and the scroll spring for hidden copies and
+  // long replies whose speaker has scrolled out of view. Wake a little
+  // early on the way back so a visible mark can follow the same swipe.
+  const [outside, setOutside] = useState(false);
+  const observeMotion = scrollReactive && !prefersReducedMotion;
+  useLayoutEffect(() => {
+    const svg = svgRef.current;
+    if (observeMotion && svg) return observeChatMotion(svg, setOutside);
+  }, [observeMotion]);
+  const active = !prefersReducedMotion && (!scrollReactive || !outside);
+  const scrollMotion = useOctoScrollMotionSnapshot(scrollReactive && active);
+  const scrollActive = scrollReactive && active && scrollMotion.deformation.active;
+  const shouldThink = motion === "thinking" && active;
   // Direct manipulation wins over autonomous limb motion. This keeps the scroll
   // response light enough for phones and resumes thinking from its neutral pose.
   const shouldAnimateThinkingLimbs = shouldThink && !scrollActive;
@@ -208,15 +230,7 @@ export function OctoMark({
   const scrollMantleScale = `scale(${formatOctoMotionCoordinate(
     scrollMantle.scaleX,
   )} ${formatOctoMotionCoordinate(scrollMantle.scaleY)})`;
-  const tentaclePaths = octoMarkGeometry.paths.slice(1).map((path, armIndex) =>
-    scrollActive
-      ? applyOctoScrollDeformationToPath(
-          path,
-          armIndex,
-          scrollMotion.deformation.arms[armIndex],
-        )
-      : path,
-  );
+  const tentaclePaths = scrollActive ? getScrollPaths(scrollMotion.deformation) : canonicalTentacles;
 
   useLayoutEffect(() => {
     const svg = svgRef.current;

@@ -1,5 +1,5 @@
 /* Compare starter: 2-8 options side by side. A table when the page is wide, a list on phones, same order and ids: a
- * phone's row shows the values found, each with its source line. Under the title, on every screen, the page says what
+ * phone's row shows the values found, each with its source. Under the title, on every screen, the page says what
  * its cells decide, from its own sorts ("Lowest price: Option B · Lowest weight: Option A"). What each row is still
  * missing is named once, first under "Still to confirm" at the foot of the page ("Option B: Weight (not found ·
  * checked 17 Oct on maker.com ↗), Price"); a table's cell for it reads only "Unknown", and a phone's row leaves it out.
@@ -56,13 +56,19 @@
  *   it: a count of what you found ("1 of 2 reviews found") cites a page it counts, and with none found it is
  *   {"note": "no review of this model read"}, citing no page.
  * When one page gives most of a column on one date, the cells show just the value and one line under the list cites
- * that page; so does a row whose own values come from one other page ("Option C (Support and Ride): checked 16 Oct on
- * fleetfeet.com ↗"). Any other cell keeps its own caption.
+ * that page. Two or more values on one row can share a page the same way ("Option C (Support and Ride): checked
+ * 16 Oct on fleetfeet.com ↗"). A card can also name a common site once, each label linking its own page.
  * Query: ?sort=<key>&show=all&open=<slug>. Rows: id="row-<slug>", data-ref="<ref>".
  * SPDX-License-Identifier: AGPL-3.0-only */
 (function () {
   "use strict";
   var h = site.h;
+  // Restoring app.js keeps the page's own site.js, which before 1.14 drew each fact separately.
+  var factGrid = site.factGrid || function (entries, draw) {
+    return entries.length ? h("dl", { "class": "facts" }, entries.map(function (e) {
+      return h("div", null, h("dt", { text: e.label }), h("dd", null, draw(e)));
+    })) : null;
+  };
   var TABLE_MIN = 760; // the list's own width (not the screen's): Studio's pane and a phone get the same rule
   var lastOrder = [];  // row order while a live check runs, so rows never move under the pointer
   var MEMORY_LINE = "From what Octo knows; nothing checked.";
@@ -110,7 +116,7 @@
    * reader), both from a web search, or neither saying how it was read. */
   function citeKey(f) {
     var page = site.safeUrl(f.url);
-    return [page ? page.split("#")[0] : "src:" + f.src, f.date || "", f.asof || "", site.fromSearch(f) ? "search" : site.readThere(f) ? "read" : ""].join("|");
+    return JSON.stringify([page || "src:" + f.src, f.date || "", f.asof || "", site.fromSearch(f) ? "search" : site.readThere(f) ? "read" : ""]);
   }
   /** Per column: the page most of its cells share ({src, date, asof, url}), when two or more cells and over half do. */
   function sharedSources(data, items) {
@@ -135,9 +141,8 @@
     var f = seedOf(item, col);
     return !!(s && f && f.src && !f.est && citeKey(f) === s.key);
   }
-  /** Per row: the one page its own cells share ({key, fact, labels}), when two or more of its cells outside the price
-   * column come from one page on one date that is not their column's. The line under the list cites it once
-   * ("Option C (Support and Ride): checked 16 Oct on fleetfeet.com ↗"), so the row is not a stack of links. */
+  /** Cite a repeated page once per row, naming just the values it gave. A different page, a different
+   * day or a value only a web search gave cannot borrow its citation. Missing values have their own footer. */
   function rowSources(data, items, shared) {
     var out = {};
     items.forEach(function (i) {
@@ -145,20 +150,24 @@
       columns(data).forEach(function (c) {
         if (isPrice(c) || isShared(shared, i, c)) return;
         var f = seedOf(i, c);
-        if (!f || !f.src || f.est) return;
+        if (!f || !f.src || f.est || !site.valueText(f)) return;
         var k = citeKey(f);
-        (by[k] = by[k] || { key: k, fact: f, labels: [], values: 0 }).labels.push(c.label);
-        if (site.valueText(f)) by[k].values++;
+        (by[k] = by[k] || { key: k, fact: f, labels: [] }).labels.push(c.label);
       });
-      var keys = Object.keys(by);
-      if (keys.length === 1 && by[keys[0]].labels.length >= 2 && by[keys[0]].values >= 1) out[i.ref] = by[keys[0]];
+      var groups = Object.values(by);
+      // A partial citation needs a page read. Keep search-only and undated sources beside the facts they qualify.
+      out[i.ref] = groups.filter(function (g) {
+        return g.labels.length >= 2 && (groups.length === 1 || (site.readThere(g.fact) && site.safeUrl(g.fact.url) && site.date(g.fact.date)));
+      });
     });
     return out;
   }
   function ownRow(rows, item, col) {
-    var r = rows[item.ref];
     var f = seedOf(item, col);
-    return !!(r && f && f.src && !f.est && !isPrice(col) && citeKey(f) === r.key);
+    return !!(f && f.src && !f.est && !isPrice(col) && rows[item.ref].some(function (r) { return citeKey(f) === r.key; }));
+  }
+  function citedBelow(src, item, col) {
+    return isShared(src.cols, item, col) || ownRow(src.rows, item, col);
   }
   /** A missing value reads "Unknown" (with label: "Price unknown", where no column header or fact label says what). */
   function cell(item, col, src, label) {
@@ -167,7 +176,7 @@
     if (isPrice(col)) {
       return site.trust(valueOf(item, col), { price: true, ref: item.ref, intent: "read_offer", store: item.store, seed: seedOf(item, col), label: label, unknown: "Unknown" });
     }
-    return site.trust(valueOf(item, col), { shared: isShared(src.cols, item, col) || ownRow(src.rows, item, col), label: label, unknown: "Unknown" });
+    return site.trust(valueOf(item, col), { shared: citedBelow(src, item, col), label: label, unknown: "Unknown" });
   }
   function hasMore(item) { return !!(item.note || found(item) || (item.more && item.more.length) || (item.sources && item.sources.length)); }
   /** The site of the search result that alone names this row ("found"), or "". */
@@ -352,7 +361,7 @@
     // a source the line under the list already names is not named again under "Sources"
     var named = [];
     Object.keys(cols).forEach(function (k) { named.push(cols[k].fact); });
-    Object.keys(shared.rows).forEach(function (k) { named.push(shared.rows[k].fact); });
+    Object.values(shared.rows).forEach(function (groups) { groups.forEach(function (g) { named.push(g.fact); }); });
     sources = sources.filter(function (s) {
       return !named.some(function (f) { return f.src === s.name || (site.host(f.url) && site.host(f.url) === site.host(s.url)); });
     });
@@ -386,16 +395,16 @@
       var g = groups[s.key] = groups[s.key] || { fact: s.fact, labels: [], others: false };
       g.labels.push(c.label);
       // a value with its own source that no row line names keeps its own caption: "unless a value says otherwise"
-      if (items.some(function (i) { var f = seedOf(i, c); return f && f.src && site.valueText(f) && !isShared(src.cols, i, c) && !ownRow(src.rows, i, c); })) g.others = true;
+      if (items.some(function (i) { var f = seedOf(i, c); return f && f.src && site.valueText(f) && !citedBelow(src, i, c); })) g.others = true;
     });
     var out = Object.keys(groups).map(function (k) {
       var g = groups[k];
       return h("p", { "class": "cap" }, and(g.labels) + ": ", site.cite(g.fact), g.others ? ", unless a value says otherwise" : "");
     });
     items.forEach(function (i) {
-      var r = src.rows[i.ref];
-      if (!r) return;
-      out.push(h("p", { "class": "cap" }, i.name + " (" + and(r.labels) + "): ", site.cite(r.fact)));
+      src.rows[i.ref].forEach(function (r) {
+        out.push(h("p", { "class": "cap" }, i.name + " (" + and(r.labels) + "): ", site.cite(r.fact)));
+      });
     });
     return out.length ? h("div", null, out) : null;
   }
@@ -431,15 +440,23 @@
     return h("div", { "class": "more" },
       item.note ? h("p", { text: item.note }) : null,
       found(item) ? h("p", { "class": "cap", text: "Named in a search result on " + found(item) + "." }) : null,
-      facts.length ? h("dl", { "class": "facts" }, facts.map(function (f) {
+      factGrid(facts, function (f) {
         var said = remembered(f.fact);
-        return h("div", null, h("dt", { text: f.label }), h("dd", null, said ? notChecked(said) : site.trust(f.fact)));
-      })) : null,
+        return said ? notChecked(said) : site.trust(f.fact);
+      }),
       sources.length ? h("p", { "class": "cap" }, "Sources: ", sources.map(function (s, i) {
         return [i ? ", " : "", site.link(s.url, s.name)];
       })) : null);
   }
 
+  /** A price or a cell already cited under the list keeps its original rendering. */
+  function rowFacts(item, cols, shared, drawn, omit) {
+    return cols.map(function (c, i) {
+      if (!drawn[i] || omit(c)) return null;
+      var fact = isPrice(c) || citedBelow(shared, item, c) ? null : seedOf(item, c);
+      return { label: c.label, fact: fact, cell: drawn[i], index: i };
+    }).filter(Boolean);
+  }
   /** A table's cell for a value the row is missing: "Unknown" alone. "Still to confirm" says what it is and why, once. */
   function unknownCell() { return site.trust(null, { unknown: "Unknown" }); }
   function table(data, items, st, shared) {
@@ -451,8 +468,11 @@
     var body = h("tbody");
     items.forEach(function (item) {
       var drawn = rowCells(item, cols, shared).drawn;
+      var facts = rowFacts(item, cols, shared, drawn, isPrice);
+      var source = site.factSource && site.factSource(facts);
+      if (source) facts.forEach(function (f) { drawn[f.index] = source.cell(f); });
       body.appendChild(h("tr", { attrs: site.rowAttrs(item.ref) },
-        h("td", null, nameBlock(item)),
+        h("td", null, nameBlock(item), source ? h("p", { "class": "cap", text: "Checked on " + source.host }) : null),
         cols.map(function (c, i) { return h("td", { "class": c.type === "text" ? null : "num" }, drawn[i] || unknownCell()); }),
         anyMore ? h("td", { "class": "act" }, detailsButton(item, st)) : null));
       if (st.open === site.slug(item.ref) && hasMore(item)) {
@@ -464,7 +484,7 @@
 
   /** Phones: one list, a row per option. The sorted value (with its caption) sits on the right, so you compare by
    * scanning down the right edge; the values found follow as facts in the same order on every row, each with its
-   * source line. What is missing is named once, under "Still to confirm" (notFound), with the page it was looked for
+   * source. What is missing is named once, under "Still to confirm" (notFound), with the page it was looked for
    * on, not a stack of "Unknown"s. */
   function cards(data, items, st, shared) {
     var cols = columns(data);
@@ -474,14 +494,12 @@
       var open = st.open === site.slug(item.ref);
       var drawn = rowCells(item, cols, shared, sortCol).drawn;
       var top = sortCol ? drawn[cols.indexOf(sortCol)] : null;
-      var facts = cols.map(function (c, i) {
-        return c !== sortCol && drawn[i] ? h("div", null, h("dt", { text: c.label }), h("dd", null, drawn[i])) : null;
-      }).filter(Boolean);
+      var facts = rowFacts(item, cols, shared, drawn, function (c) { return c === sortCol; });
       return h("li", { attrs: site.rowAttrs(item.ref) },
         h("div", { "class": "card-head" },
           h("div", null, nameBlock(item)),
           top ? h("div", { "class": "sortv" }, top) : null),
-        facts.length ? h("dl", { "class": "facts" }, facts) : null,
+        factGrid(facts, function (f) { return f.cell; }),
         hasMore(item) ? h("div", { "class": "actions" }, detailsButton(item, st)) : null,
         open && hasMore(item) ? more(item) : null);
     }));

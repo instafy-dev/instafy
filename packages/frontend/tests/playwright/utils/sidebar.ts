@@ -12,16 +12,23 @@ export async function openTeamDirectory(page: Page, timeout = 30_000) {
     return;
   }
   const browseTeams = page.getByTestId("sidebar-browse-teams");
+  const spacePicker = page.getByTestId("sidebar-space-button");
   const teamMenu = page.getByTestId("sidebar-team-menu-trigger");
   const globalNavigation = page.getByTestId("topbar-team-selector");
   const spaceNavigation = page.getByTestId("mobile-header-picker");
   const compactNavigation = page.getByTestId("topbar-sidebar-toggle");
   // Await the real shell instead of choosing a posture while it is still loading.
-  await expect(browseTeams.or(teamMenu).or(globalNavigation).or(spaceNavigation).or(compactNavigation).filter({ visible: true }).first())
+  await expect(browseTeams.or(spacePicker).or(teamMenu).or(globalNavigation).or(spaceNavigation).or(compactNavigation).filter({ visible: true }).first())
     .toBeVisible({ timeout });
 
   if (await browseTeams.isVisible()) {
     await browseTeams.click();
+  } else if (await spacePicker.isVisible() && !(await teamMenu.isVisible())) {
+    await spacePicker.click();
+    // In personal Home, Browse all spaces already covers every team.
+    const allSpaces = page.getByTestId("sidebar-browse-all-spaces");
+    await expect(allSpaces).toBeVisible({ timeout });
+    await (await browseTeams.isVisible() ? browseTeams : allSpaces).click();
   } else {
     if (!(await teamMenu.isVisible())) {
       if (await globalNavigation.isVisible()) await globalNavigation.click();

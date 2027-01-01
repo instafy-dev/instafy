@@ -8,6 +8,7 @@ import { useConversation } from "../../../conversations/useConversation";
 import type { ChatMessage } from "../types";
 import { ChatActionCard } from "./ChatActionCard";
 import { accessLine, buildConnectorImportMessage, SKILL_CONNECTORS } from "./connectors";
+import { PluginOAuth } from "./device-auth/PluginOAuth";
 import { CredentialSetupContext } from "./credentialSetup";
 import { verifyInstalledConnector } from "./useInstalledSkillNames";
 
@@ -19,20 +20,22 @@ export function PluginSetupCard({ message, projectId, details }: {
   details: Record<string, unknown>;
 }) {
   const host = useContext(CredentialSetupContext);
-  const { activeConversationId, messages, onSubmit } = useConversation();
+  const { activeConversationId, messages, hasMoreHistory, onSubmit } = useConversation();
   const offer = host?.offer;
   const agent = offer?.agent;
   const connector = SKILL_CONNECTORS.find(c => c.id === details.pluginSetup);
   const prompt = resolveLinkedRunPrompt(messages, message, wasRunStartedByPromptSentFromThisPage);
   const recipients = prompt && promptTargetAgentHandles(prompt);
   const responder = messageAgentHandle(message);
-  const latest = resolveNewestTurnPrompt(messages, null) === prompt;
-  const allowed = agent && activeConversationId && host?.userId && projectId && host.projectId === projectId &&
+  const newest = resolveNewestTurnPrompt(messages, null);
+  const latest = newest === prompt;
+  const inContext = agent && activeConversationId && host?.userId && projectId && host.projectId === projectId &&
     connector && Object.keys(details).length === 1 && !offer.included.some(pack => pack.name === connector.skillName) &&
     message.role === "assistant" && !message.authorId && messages.some(row => row.id === message.id) &&
-    prompt?.authorId === host.userId && promptMetadataRecords(prompt.metadata).some(record =>
-      Array.isArray(record.pluginSetupCatalog) && record.pluginSetupCatalog.includes(connector.id)) &&
-    recipients?.size === 1 && recipients.has(agent) && (!responder || responder === agent);
+    (!responder || responder === agent);
+  const allowed = inContext && prompt?.authorId === host.userId && promptMetadataRecords(prompt.metadata).some(record =>
+    Array.isArray(record.pluginSetupCatalog) && record.pluginSetupCatalog.includes(connector.id)) &&
+    recipients?.size === 1 && recipients.has(agent);
 
   const state = connector && offer?.states.get(connector.skillName);
   const [busy, setBusy] = useState(false);
@@ -44,6 +47,11 @@ export function PluginSetupCard({ message, projectId, details }: {
   useLayoutEffect(() => () => { pending.current = false; },
     [allowed, latest, message.id, connector, projectId, host?.userId, host?.check, agent, activeConversationId, state]);
 
+  // The card can be on the newest page while its authorizing prompt is on the previous one.
+  if (inContext && !prompt && hasMoreHistory) {
+    return <ChatActionCard title={`${connector.name} setup`} actions={[]}
+      description={newest ? null : "Load older messages to review the request."} />;
+  }
   if (!connector || !allowed || !host || !offer || !agent || !activeConversationId) {
     return <ChatActionCard title="This setup request is unavailable." actions={[]} />;
   }
@@ -94,6 +102,7 @@ export function PluginSetupCard({ message, projectId, details }: {
     }]}
   >
     {!installed && <p className="text-xs">{accessLine(connector)}</p>}
+    {connector.auth?.kind === "oauth" && !busy && <PluginOAuth connector={connector} />}
     {error && <p role="alert">{error}</p>}
   </ChatActionCard>;
 }

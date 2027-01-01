@@ -12,8 +12,12 @@ vi.mock("../../../../plugins/pluginList.json", async (importOriginal) => {
 
 describe("a setting that two plugins ask for", () => {
   it("belongs to the plugin whose folder asks, and to none when no folder is named", () => {
-    expect(findConnectorForSecret("NOTION_API_KEY", "freefinance")?.id).toBe("freefinance");
-    expect(findConnectorForSecret("NOTION_API_KEY", "notion")?.id).toBe("notion");
+    const freefinance = findConnectorForSecret("NOTION_API_KEY", "freefinance");
+    expect(freefinance?.id).toBe("freefinance");
+    expect(freefinance).not.toHaveProperty("auth.kind");
+    expect(findConnectorForSecret("NOTION_API_KEY", "notion")).toMatchObject({
+      id: "notion", auth: { kind: "apiKey", setting: "NOTION_API_KEY" },
+    });
     expect(findConnectorForSecret("NOTION_API_KEY")).toBeNull();
   });
 });

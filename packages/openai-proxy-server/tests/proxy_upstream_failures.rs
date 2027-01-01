@@ -1008,6 +1008,10 @@ async fn fail_renewals_with_a_controller(env: &mut EnvGuard, login: &LoginFile) 
     );
     let controller = Router::new()
         .route(
+            "/internal/managed-ai/authorize",
+            axum::routing::post(|| async { axum::http::StatusCode::NO_CONTENT }),
+        )
+        .route(
             "/internal/credentials/:credential_id",
             axum::routing::get(controller_lease),
         )

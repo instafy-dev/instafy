@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { Capacitor } from "@capacitor/core";
 import { act, useRef, type MutableRefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,12 +19,13 @@ let heightRef: MutableRefObject<number> | null = null;
 let pinnedRef: MutableRefObject<number | null> | null = null;
 const box = { width: 1152, height: 848, scrollHeight: 1578 };
 
-function Harness({ requestOlderMessages, loading, failed, openedWindow = null, mobile = false, inputValue = "" }: {
+function Harness({ requestOlderMessages, loading, failed, openedWindow = null, mobile = false, hasChatDock = mobile, inputValue = "" }: {
   requestOlderMessages?: () => void;
   loading?: "older" | "newer";
   failed?: "older" | "newer";
   openedWindow?: string | null;
   mobile?: boolean;
+  hasChatDock?: boolean;
   inputValue?: string;
 }) {
   const composerOverlayRef = useRef<HTMLDivElement | null>(null);
@@ -44,6 +46,7 @@ function Harness({ requestOlderMessages, loading, failed, openedWindow = null, m
     browserSessionOpen: false,
     chatSendQueueExpanded: false,
     compactBrowserViewport: mobile,
+    hasChatDock,
     composerGhostSuggestionRemainder: null,
     composerOverlayRef,
     editingQueuedItemActive: false,
@@ -118,38 +121,102 @@ afterEach(() => {
   pinnedRef = null;
 });
 
-it("hides toward history and reveals toward latest, even with small scroll steps", async () => {
+it("retracts navigation first, then an empty composer, and restores both on a small reversal", async () => {
   await act(async () => root.render(<Harness mobile />));
   await scrollEvent(730);
-  await scrollEvent(600);
-  expect(state!.composerAutoHidden).toBe(true);
-  for (const top of [604, 608, 604, 608]) await scrollEvent(top);
-  expect(state!.composerAutoHidden).toBe(true);
-  for (const top of [612, 616, 620]) await scrollEvent(top);
+  await scrollEvent(690);
+  expect(state!.chatDockMode).toBe("visible");
+  for (const top of [680, 670, 660]) await scrollEvent(top);
+  expect(state!.chatDockMode).toBe("reading");
   expect(state!.composerAutoHidden).toBe(false);
-  for (const top of [616, 612, 608, 604]) await scrollEvent(top);
+  await scrollEvent(530);
+  expect(state!.composerAutoHidden).toBe(true);
+  for (const top of [534, 538, 534, 538]) await scrollEvent(top);
+  expect(state!.composerAutoHidden).toBe(true);
+  for (const top of [542, 546, 550, 554]) await scrollEvent(top);
+  expect(state!.composerAutoHidden).toBe(false);
+  expect(state!.chatDockMode).toBe("visible");
+  await scrollEvent(360);
   expect(state!.composerAutoHidden).toBe(true);
   await scrollEvent(-32);
   await scrollEvent(0);
   expect(state!.composerAutoHidden).toBe(true);
   await scrollEvent(730);
   expect(state!.composerAutoHidden).toBe(false);
+  expect(state!.chatDockMode).toBe("visible");
+});
+
+it("reveals controls on a transcript tap or keyboard navigation without moving the reader", async () => {
+  await act(async () => root.render(<Harness mobile />));
+  await scrollEvent(730);
+  await scrollEvent(480);
+  const button = scroller!.appendChild(document.createElement("button"));
+  await act(async () => button.click());
+  expect(state!.composerAutoHidden).toBe(true);
+  await act(async () => scroller!.click());
+  expect(state!.chatDockMode).toBe("visible");
+  expect(scroller!.scrollTop).toBe(480);
+  await scrollEvent(400);
+  expect(state!.chatDockMode).toBe("reading");
+  await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" })); });
+  expect(state!.chatDockMode).toBe("visible");
 });
 
 it("keeps a focused input or draft visible while reading history", async () => {
   await act(async () => root.render(<Harness mobile />));
   await scrollEvent(730);
-  await scrollEvent(600);
+  await scrollEvent(520);
   await act(async () => container.querySelector("button")!.focus());
   expect(state!.composerAutoHidden).toBe(false);
   await act(async () => container.querySelector("textarea")!.focus());
   expect(state!.composerAutoHidden).toBe(false);
-  await scrollEvent(500);
+  expect(state!.chatDockMode).toBe("typing");
+  await scrollEvent(300);
   expect(state!.composerAutoHidden).toBe(false);
   await act(async () => container.querySelector("textarea")!.blur());
+  expect(state!.chatDockMode).toBe("visible");
   await act(async () => root.render(<Harness mobile inputValue="draft" />));
-  await scrollEvent(400);
+  await scrollEvent(60);
+  expect(state!.chatDockMode).toBe("reading");
   expect(state!.composerAutoHidden).toBe(false);
+});
+
+it("skips the focus transition when there is no chat dock to hide", async () => {
+  await act(async () => root.render(<Harness mobile hasChatDock={false} inputValue="draft" />));
+  const input = container.querySelector("textarea")!;
+  await act(async () => input.focus());
+  expect(state!.chatDockMode).toBe("visible");
+  await act(async () => input.blur());
+  expect(input).not.toBe(document.activeElement);
+});
+
+it.each(["ios", "web"])("keeps the dock stable through a tap and keyboard resize on %s", async platform => {
+  const mockPlatform = vi.spyOn(Capacitor, "getPlatform").mockReturnValue(platform);
+  vi.useFakeTimers();
+  const viewport = Object.assign(new EventTarget(), { height: window.innerHeight, offsetTop: 0 });
+  vi.stubGlobal("visualViewport", viewport);
+  try {
+    await act(async () => root.render(<Harness mobile />));
+    await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+    const editor = container.querySelector("textarea")!;
+    await act(async () => editor.focus());
+    expect(state!.chatDockMode).toBe(platform === "ios" ? "visible" : "typing");
+    const resize = (height: number) => act(async () => {
+      viewport.height = height;
+      viewport.dispatchEvent(new Event("resize"));
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    await resize(window.innerHeight - 300);
+    expect(state!.nativeKeyboardOpen).toBe(true);
+    expect(state!.chatDockMode).toBe("typing");
+    await resize(window.innerHeight);
+    expect(document.activeElement).toBe(editor);
+    expect(state!.chatDockMode).toBe("visible");
+  } finally {
+    mockPlatform.mockRestore();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
 });
 
 it("restores the composer when collapsing history leaves no room to scroll", async () => {

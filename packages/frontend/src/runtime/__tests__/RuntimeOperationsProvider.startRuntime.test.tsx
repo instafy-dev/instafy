@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 
-import { act } from "react";
+import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ControllerRuntimeStatusEntry } from "../../sdk/instafy";
 
 const mocks = vi.hoisted(() => ({
+  activeProjectId: "space",
   start: vi.fn(),
   ensure: vi.fn(),
   fetchStatus: vi.fn(),
@@ -30,15 +31,16 @@ vi.mock("../../sdk/instafy", async () => {
   };
 });
 vi.mock("../../projects/useProject", () => ({
-  useProject: () => ({ activeProjectId: "space", projectInitialized: true, canWriteProject: true }),
+  useProject: () => ({ activeProjectId: mocks.activeProjectId, projectInitialized: true, canWriteProject: true }),
 }));
 vi.mock("../../status/useStatus", () => ({ useStatus: () => ({ showStatus: mocks.showStatus, hideStatus: mocks.hideStatus }) }));
 vi.mock("../hooks/useRuntimeControllerSync", () => ({ useRuntimeControllerSync: () => {} }));
 
 import { useRestoreDesktopWorkspace } from "../desktopSpaceStart";
 import { clearRestoredAwaitingIntent, markRestoredAwaitingIntent } from "../idlePauseRegistry";
-import { RuntimeOperationsProvider, useRuntimeOperations } from "../RuntimeOperationsProvider";
-import { RuntimeStateProvider } from "../RuntimeStateProvider";
+import { useRuntimeOperations } from "../RuntimeOperationsProvider";
+import { RuntimeProvider } from "../RuntimeProvider";
+import { useRuntimeState } from "../RuntimeStateProvider";
 
 function machine(runtimeId: string, status: "stopped" | "requested") {
   return {
@@ -72,16 +74,15 @@ let root: Root;
 async function renderMachines(desktop: boolean) {
   await act(async () => {
     root.render(
-      <RuntimeStateProvider>
-        <RuntimeOperationsProvider>
-          <Machines desktop={desktop} />
-        </RuntimeOperationsProvider>
-      </RuntimeStateProvider>,
+      <RuntimeProvider>
+        <Machines desktop={desktop} />
+      </RuntimeProvider>,
     );
   });
 }
 
 beforeEach(async () => {
+  mocks.activeProjectId = "space";
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   let other = machine("other", "stopped");
   mocks.fetchStatus.mockImplementation(async () => ({
@@ -106,10 +107,32 @@ afterEach(async () => {
     root.unmount();
   });
   clearRestoredAwaitingIntent("space");
+  clearRestoredAwaitingIntent("second");
   vi.useRealTimers();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
   delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+});
+
+it("never pairs a space with the previous space's machine, including the first commit and Back", async () => {
+  const seen: Array<Array<string | null>> = [];
+  function Observer() {
+    const { preferredRuntimeId, sessionRuntimeId } = useRuntimeState();
+    const { effectiveRuntimeId } = useRuntimeOperations();
+    useLayoutEffect(() => {
+      seen.push([preferredRuntimeId, sessionRuntimeId, effectiveRuntimeId]);
+    });
+    return null;
+  }
+  await act(async () => operations!.setSessionRuntimeOverride("other"));
+  for (const [space, runtimeId] of [["second", "next"], ["space", "picked"]]) {
+    seen.length = 0;
+    mocks.activeProjectId = space;
+    mocks.fetchStatus.mockResolvedValue({ runtimes: [machine(runtimeId, "stopped")], preferredRuntimeId: runtimeId });
+    await act(async () => root.render(<RuntimeProvider><Observer /></RuntimeProvider>));
+    expect(seen[0]).toEqual([null, null, null]);
+    expect(seen.at(-1)).toEqual([runtimeId, null, runtimeId]);
+  }
 });
 
 it("shows only the ordinary worker Desktop restored while a saved computer is offline", async () => {
@@ -131,15 +154,28 @@ it("shows only the ordinary worker Desktop restored while a saved computer is of
   await act(async () => { await operations!.refreshRuntimeStatuses(); });
   expect(mocks.showStatus).not.toHaveBeenCalled();
 
-  // The host has an id, but its process hasn't registered at the first read.
+  // A cold Desktop launch can take twelve seconds to register. The final
+  // status read must have time to answer before we ask about the saved pick.
   vi.useFakeTimers();
   await act(async () => finishRestore("restored"));
+  await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
+  // The preceding read is still returning the old list when the final check starts.
+  mocks.fetchStatus.mockImplementationOnce(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 7_500));
+    return { runtimes: [picked], preferredRuntimeId: "picked" };
+  });
+  await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
   expect(operations!.restoredStandInId).toBeNull();
   expect(mocks.showStatus).not.toHaveBeenCalled();
   runtimes = [picked, ready];
-  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  mocks.fetchStatus.mockImplementationOnce(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 750));
+    return { runtimes, preferredRuntimeId: "picked" };
+  });
+  await act(async () => { await vi.advanceTimersByTimeAsync(750); });
+  expect(mocks.showStatus).not.toHaveBeenCalled();
+  await act(async () => { await vi.advanceTimersByTimeAsync(750); });
   expect(operations!.restoredStandInId).toBe("restored");
-  // The registration deadline must not revive the stale prompt.
   await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
   expect(mocks.showStatus).not.toHaveBeenCalled();
 
@@ -162,16 +198,20 @@ it("shows only the ordinary worker Desktop restored while a saved computer is of
   expect(mocks.showStatus).toHaveBeenCalledTimes(2);
 });
 
-it.each(["missing", "stopped"])("warns once if the restored worker is %s", async (status) => {
+it.each(["missing", "stopped", "failed", "unrelated"])("warns once about an offline pick (%s worker)", async (status) => {
   vi.useFakeTimers();
   vi.stubGlobal("instafyDesktop", { restoreDesktopWorkspace: async () => "restored" });
   const picked = { ...machine("picked", "stopped"), provider: "self-hosted", isLocal: true, isPrivateSelfHosted: true };
   const runtimes = [picked];
-  if (status === "stopped") runtimes.push({ ...picked, isPreferred: false, runtimeId: "restored" });
+  if (status === "unrelated") {
+    runtimes.push({ ...picked, isPreferred: false, runtimeId: "other", status: "ready", health: "online" });
+  } else if (status !== "missing") {
+    runtimes.push({ ...picked, status, isPreferred: false, runtimeId: "restored" });
+  }
   mocks.fetchStatus.mockResolvedValue({ runtimes, preferredRuntimeId: "picked" });
   await renderMachines(true);
-  expect(mocks.showStatus).toHaveBeenCalledTimes(status === "stopped" ? 1 : 0);
-  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(mocks.showStatus).toHaveBeenCalledTimes(status === "missing" ? 0 : 1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(16_000); });
   expect(mocks.showStatus).toHaveBeenCalledTimes(1);
   const reads = mocks.fetchStatus.mock.calls.length;
   await act(async () => { await vi.advanceTimersByTimeAsync(500); });

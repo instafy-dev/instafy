@@ -19,6 +19,7 @@ import {
   type Connector,
   type SkillConnector,
 } from "./connectors";
+import { PluginOAuth } from "./device-auth/PluginOAuth";
 import type { ToolSetupBlocker } from "./chatInputAiIntent";
 import type { ConnectSheetStage } from "./useConnectSheetState";
 import type { ConnectorSkillState } from "./useInstalledSkillNames";
@@ -106,8 +107,13 @@ const SOON_TITLE = "Coming soon";
 // The confirm stage says what the plugin's own small file says at the commit it
 // installs (pluginList.json). Of what a plugin may do Instafy enforces nothing
 // yet, so no line here may promise it.
-function needsLine({ name, plugin }: SkillConnector): string {
+function needsLine({ name, plugin, auth }: SkillConnector): string {
   const count = plugin.settings.length;
+  if (auth?.kind === "oauth" && !count) return "Use a saved connection or sign in here before setup.";
+  if (auth?.kind === "apiKey" && count === 1 && plugin.settings[0] === auth.setting &&
+      typeof window !== "undefined" && window.instafyDesktop?.personalBrowserSavePrivateKey) {
+    return "If you need a key, Studio can guide you to it. Choose Save key in the private browser or paste it into the masked field.";
+  }
   if (count === 0) {
     return "No account or API key is required.";
   }
@@ -500,6 +506,8 @@ function ConfirmStage({
           </details>
         </>
       )}
+      {connector.auth?.kind === "oauth" && !setupBlocker && !checkingSkills && !pending &&
+        (!state || state === "installed") && <PluginOAuth connector={connector} />}
       <div className={FOOTER_CLASS}>
         <div>
           {showBack ? (

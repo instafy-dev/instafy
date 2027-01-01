@@ -427,6 +427,42 @@
     parts.forEach(function (p, i) { if (i) el.appendChild(document.createTextNode(" · ")); append(el, p); });
     return el;
   }
+  /** A card or row can name one site for several direct reads. Its links still identify each exact page and day.
+   * Keep estimates, records, search results and unverified values in their original form. */
+  function factSource(entries) {
+    var first = entries.length > 1 && entries[0].fact;
+    var source = first && host(first.url);
+    if (!source || !entries.every(function (entry) {
+      var f = entry.fact;
+      return entry.label && f && f.src && !f.est && !f.asof && !f.prov && readThere(f) && valueText(f) &&
+        date(f.date) && host(f.url) === source;
+    })) return null;
+    function page(entry, text) {
+      var a = link(entry.fact.url, text);
+      a.setAttribute("aria-label", entry.label + ", checked " + date(entry.fact.date) + " on " + source);
+      return a;
+    }
+    function cell(entry) {
+      var value = trust(entry.fact, { shared: true });
+      value.appendChild(caption([page(entry, date(entry.fact.date))], null, true));
+      return value;
+    }
+    return { host: source, link: page, cell: cell };
+  }
+  /** On cards the label links its page. Only a day shared by every fact moves to the caption. */
+  function factGrid(entries, drawValue) {
+    if (!entries.length) return null;
+    var source = factSource(entries);
+    var sameDay = source && entries.every(function (e) { return e.fact.date === entries[0].fact.date; });
+    var grid = h("dl", { "class": "facts" }, entries.map(function (e) {
+      var label = source ? source.link(e, e.label + (sameDay ? "" : " · " + date(e.fact.date))) : String(e.label || "");
+      var value = drawValue && !source ? drawValue(e) : trust(e.fact, { shared: !!source });
+      return h("div", null, h("dt", { "class": "cap" }, label), h("dd", null, value));
+    }));
+    if (!source) return grid;
+    var when = sameDay ? " " + date(entries[0].fact.date) : "";
+    return [grid, h("p", { "class": "cap", text: "Checked" + when + " on " + source.host })];
+  }
   function newest(list) {
     return list.slice().sort(function (a, b) { return (Date.parse(b.prov.observed_at) || 0) - (Date.parse(a.prov.observed_at) || 0); })[0] || null;
   }
@@ -1230,11 +1266,11 @@
   }
 
   window.site = {
-    version: "1.13.0",
+    version: "1.14.0",
     h: h, append: append, icon: icon, link: link, clip: clip, slug: slug, rowAttrs: rowAttrs, safeUrl: safeUrl,
     date: date, dayDate: dayDate, ago: ago, money: money, num: num, valueText: valueText, host: host, seen: seenText, fromSearch: fromSearch, readThere: readThere,
     unread: unread, asNote: asNote,
-    cite: cite, shown: shown, known: known, within: within, byFilter: byFilter, old: isOld, expired: expired,
+    cite: cite, factSource: factSource, factGrid: factGrid, shown: shown, known: known, within: within, byFilter: byFilter, old: isOld, expired: expired,
     live: live, trust: trust, rowAction: rowAction, checkButton: checkButton, checkAll: checkAll, canCheck: canCheck,
     anyPending: anyPending, priceNotice: priceNotice, storesBlocked: storesBlocked, blocked: blockedRecord, tidy: tidyCaptions, remember: remember, recall: recall,
     state: state, setState: setState, onState: onState, render: render, schedule: schedule,

@@ -75,7 +75,9 @@ export type BrowserHumanInputOptions = {
   takeoverRequestId?: string;
   /** Callbacks must preserve the captured exact target across their own awaits. */
   onTakeOver: () => Promise<boolean | void>;
-  onContinue: (message: string) => Promise<boolean>;
+  onContinue: (message: string, afterSignIn?: string) => Promise<boolean>;
+  /** A native one-shot sign-in signal, only for the guided setup the person chose. */
+  signInCompletedHandoffId?: string;
 };
 
 export function useBrowserHumanInput(options: BrowserHumanInputOptions) {
@@ -158,7 +160,9 @@ export function useBrowserHumanInput(options: BrowserHumanInputOptions) {
     }
   }, [canTakeOver, identityKey, onTakeOver]);
 
-  const sendContinuation = useCallback(async () => {
+  const attemptedHandoff = useRef<string | null>(null);
+  const sendContinuation = useCallback(async (afterSignIn?: string) => {
+    attemptedHandoff.current = handoff?.handoffId ?? null;
     const epoch = generation.current;
     busyRef.current = true;
     // Desktop consumes the handoff before sending. Keep the person's
@@ -168,7 +172,9 @@ export function useBrowserHumanInput(options: BrowserHumanInputOptions) {
     setBusy("continue");
     setError(null);
     try {
-      const sent = await onContinue(BROWSER_HUMAN_INPUT_CONTINUE_PROMPT);
+      const sent = afterSignIn
+        ? await onContinue(BROWSER_HUMAN_INPUT_CONTINUE_PROMPT, afterSignIn)
+        : await onContinue(BROWSER_HUMAN_INPUT_CONTINUE_PROMPT);
       if (generation.current !== epoch) return;
       if (!sent) throw new Error("The browser task was not sent. Your manual input remains on the page; try again when ready.");
       setDismissedId(handoff?.handoffId ?? null);
@@ -179,6 +185,15 @@ export function useBrowserHumanInput(options: BrowserHumanInputOptions) {
       if (generation.current === epoch) { busyRef.current = false; setBusy(null); }
     }
   }, [onContinue, handoff?.handoffId, pendingHandoff, identityKey]);
+
+  // A failed send leaves only the manual button, even if Desktop repeats
+  // the signal on a bounds update.
+  const detected = options.signInCompletedHandoffId;
+  useEffect(() => {
+    if (!detected || detected !== liveHandoff?.handoffId || liveHandoff.expiresAtMs <= Date.now() ||
+        detected === attemptedHandoff.current || busyRef.current || !canContinue || !humanControlConfirmed) return;
+    void sendContinuation(detected);
+  }, [detected, liveHandoff, canContinue, humanControlConfirmed, sendContinuation]);
 
   const continueTask = useCallback(async () => {
     if (!active || !canContinue || busyRef.current) return;

@@ -17,7 +17,44 @@ import {
 } from "../../../services/runtimeController/home";
 import { connectionNamesKey } from "./ConnectedSpaceName";
 
-export type SpaceOption = { id: string; label: string };
+export type SpaceOption = { id: string; label: string; name: string | null };
+
+export function useConnectionTargets(account: HomeAccount, sourceId: string | undefined, spaces: SpaceOption[], attempt: number) {
+  const [connections, setConnections] = useState<SpaceConnection[] | null>();
+  useEffect(() => {
+    let current = true;
+    setConnections(undefined);
+    if (!sourceId) return;
+    void listSpaceConnections(account, sourceId)
+      .then(items => { if (current && account.isCurrent()) setConnections(items); })
+      .catch(() => { if (current && account.isCurrent()) setConnections(null); });
+    return () => { current = false; };
+  }, [account, sourceId, attempt]);
+
+  const available = connections ? spaces.filter(space => space.id !== sourceId &&
+    !connections.some(item => item.targetProjectId === space.id)) : [];
+  return { connections, setConnections, available, full: !!connections && connections.length >= 8 };
+}
+
+export function SpaceTargetSelect({ available, value, busy, onChange, inline }: {
+  available: SpaceOption[];
+  value: string;
+  busy: boolean;
+  onChange: (id: string) => void;
+  inline?: boolean;
+}) {
+  const id = useId();
+  const change = inline && value !== "";
+  return <Field label={change ? "Change space" : "Connect a space"} labelClassName={inline ? "sr-only" : undefined}
+    className={change ? "shrink-0 pointer-coarse:-my-3" : undefined} htmlFor={id}>
+    <Select id={id} value={value} disabled={busy} data-testid="space-target-select"
+      actionLabel={change ? "Change" : undefined}
+      onChange={event => onChange(event.target.value)}>
+      {!change && <option value="">Choose a space</option>}
+      {available.map(space => <option key={space.id} value={space.id}>{space.label}</option>)}
+    </Select>
+  </Field>;
+}
 
 // Home and ordinary spaces use the same directional grant.
 export function SpaceConnections({ account, source, spaces, busy, setSaving, children }: {
@@ -29,22 +66,10 @@ export function SpaceConnections({ account, source, spaces, busy, setSaving, chi
   setSaving: (saving: boolean) => void;
 }) {
   const queryClient = useQueryClient();
-  const targetId = useId();
-  const [connections, setConnections] = useState<SpaceConnection[] | null>();
   const [attempt, setAttempt] = useState(0);
   const [target, setTarget] = useState("");
   const [reviews, setReviews] = useState(false);
-  useEffect(() => {
-    let current = true;
-    setConnections(undefined);
-    void listSpaceConnections(account, source.id)
-      .then(items => { if (current) setConnections(items); })
-      .catch(() => { if (current) setConnections(null); });
-    return () => { current = false; };
-  }, [account, source.id, attempt]);
-
-  const available = spaces.filter(space => space.id !== source.id &&
-    !connections?.some(item => item.targetProjectId === space.id));
+  const { connections, setConnections, available, full } = useConnectionTargets(account, source.id, spaces, attempt);
   const selected = connections && available.find(space => space.id === target);
   const change = async (remove?: SpaceConnection) => {
     if (busy || !connections) return;
@@ -95,15 +120,9 @@ export function SpaceConnections({ account, source, spaces, busy, setSaving, chi
               </li>;
             })}
           </ul>}
-          {connections.length >= 8 ? <Text as="p" variant="caption" tone="muted">All eight connections are in use.</Text>
+          {full ? <Text as="p" variant="caption" tone="muted">All eight connections are in use.</Text>
             : available.length > 0 && <div className="space-y-3">
-              <Field label="Connect a space" htmlFor={targetId}>
-                <Select id={targetId} value={target} disabled={busy} data-testid="space-target-select"
-                  onChange={event => { setTarget(event.target.value); setReviews(false); }}>
-                  <option value="">Choose a space</option>
-                  {available.map(space => <option key={space.id} value={space.id}>{space.label}</option>)}
-                </Select>
-              </Field>
+              <SpaceTargetSelect available={available} value={target} busy={busy} onChange={id => { setTarget(id); setReviews(false); }} />
               {selected && <Checkbox isSelected={reviews} onChange={setReviews} isDisabled={busy} label="Include in space reviews"
                 description="Allow scheduled reviews to read these excerpts. This won’t start a schedule." />}
             </div>}

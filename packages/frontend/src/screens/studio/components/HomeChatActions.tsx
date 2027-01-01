@@ -11,14 +11,15 @@ import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import { beginAccountNavigation } from "../../../navigation/accountNavigation";
 import { getOrgDisplayName } from "../../../org/orgNaming";
 import { canManageSpaceConnections } from "../../../projects/projectCapabilities";
-import { spaceDisplayName } from "../../../projects/spaceName";
+import { realSpaceName, spaceDisplayName } from "../../../projects/spaceName";
 import { useAuth } from "../../../providers/AuthProvider";
 import { controllerClient, type ControllerProjectSummary } from "../../../sdk/instafy";
 import { ControllerApiError, isAccountSwitchingAllowed } from "../../../services/runtimeController/core";
 import { getHomeChat, homeAccount, openHomeChat, type HomeAccount } from "../../../services/runtimeController/home";
 import { useStatus } from "../../../status/useStatus";
 import { isUUID } from "../../../utils/uuid";
-import { SpaceConnections, type SpaceOption } from "./SpaceConnections";
+import { ChatActionCard } from "./ChatActionCard";
+import { SpaceConnections, SpaceTargetSelect, useConnectionTargets, type SpaceOption } from "./SpaceConnections";
 
 type Props = {
   activeProjectId: string | null;
@@ -26,7 +27,7 @@ type Props = {
   onOpen: (projectId: string, conversationId: string) => void;
 };
 
-function useHomeAccount(unavailable?: () => void) {
+export function useHomeAccount(unavailable?: () => void) {
   const { user, session, loading } = useAuth();
   const userId = user?.id;
   const token = !loading && userId && session?.user?.id === userId && session.access_token &&
@@ -173,6 +174,7 @@ function AccountActions({ activeProjectId, onOpen, shortcut, account }: Props & 
 function spaceOptions(projects: ControllerProjectSummary[], userId: string): SpaceOption[] {
   const spaces = projects.filter(project => canManageSpaceConnections(project, userId) && isUUID(project.projectId)).map(project => ({
       id: project.projectId,
+      name: realSpaceName(project.projectName),
       label: project.isPersonalHome ? "Personal Home" : `${spaceDisplayName(project.projectName)} · ${getOrgDisplayName(project.orgName)}`,
     }));
   // Only surface a short identifier when even the team name is ambiguous.
@@ -185,6 +187,90 @@ function spaceOptions(projects: ControllerProjectSummary[], userId: string): Spa
   return spaces.map(space => duplicates.has(space.label) ? { ...space, label: `${space.label} · ${space.id.slice(0, 8)}` } : space);
 }
 
+function useOwnedSpaces(account: HomeAccount, attempt: number) {
+  const [projects, setProjects] = useState<ControllerProjectSummary[] | null>();
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    setProjects(undefined);
+    void controllerClient.projects.listResult({ signal }).then(result => {
+      if (signal.aborted || !account.isCurrent()) return;
+      setProjects(result.status === "success" ? result.projects : null);
+    }).catch(() => { if (!signal.aborted && account.isCurrent()) setProjects(null); });
+    return () => controller.abort();
+  }, [account, attempt]);
+  const spaces = useMemo(() => projects && spaceOptions(projects, account.expectedUserId), [projects, account]);
+  return { spaces, projects };
+}
+
+type SpaceAccessProps = {
+  account: HomeAccount;
+  projectId: string;
+  question: string;
+  busy: boolean;
+  onApprove: (space: SpaceOption) => void;
+  onDismiss: () => void;
+};
+
+export function SpaceAccessPicker(props: SpaceAccessProps) {
+  return <AccessTargets key={`${props.account.expectedUserId}:${props.projectId}`} {...props} />;
+}
+
+// A name in the person's own question only suggests a choice. Match whole
+// names before filtering out non-owned spaces, existing connections and self.
+function namedSpace(projects: ControllerProjectSummary[], question: string) {
+  const matches = projects.filter(({ projectName }) => {
+    const name = realSpaceName(projectName);
+    if (!name) return false;
+    const literal = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(?:^|[^\\p{L}\\p{N}_-])${literal}(?![\\p{L}\\p{N}_-])`, "iu").test(question);
+  });
+  if (!matches.length) return undefined;
+  return matches.length === 1 ? matches[0].projectId : "";
+}
+
+function AccessTargets({ account, projectId, question, busy, onApprove, onDismiss }: SpaceAccessProps) {
+  const [attempt, setAttempt] = useState(0);
+  const [chosen, setTarget] = useState<string>();
+  const { spaces, projects } = useOwnedSpaces(account, attempt);
+  const source = spaces?.find(space => space.id === projectId);
+  const { connections, available, full } = useConnectionTargets(account, source?.id, spaces ?? [], attempt);
+  const suggestion = namedSpace(projects ?? [], question) ?? (available.length === 1 ? available[0].id : undefined);
+  const canChoose = source && !full && available.length > 0;
+  const selected = canChoose ? available.find(space => space.id === (chosen ?? suggestion)) : undefined;
+  const label = (space: SpaceOption) => space.name && !projects?.some(other =>
+    other.projectId !== space.id && realSpaceName(other.projectName)?.toLowerCase() === space.name?.toLowerCase())
+    ? space.name : space.label;
+  const title = <div className={selected ? "flex items-center justify-between gap-2" : "space-y-2"}>
+    <span className="block min-w-0 break-words">
+      {selected ? <>Connect <bdi>{label(selected)}</bdi>?</> : "Connect a space?"}
+    </span>
+    {canChoose && (!selected || available.length > 1) && <SpaceTargetSelect inline available={available}
+      value={selected?.id ?? ""} busy={busy} onChange={setTarget} />}
+  </div>;
+  return <ChatActionCard title={title} actions={[]} testId="space-access-card"
+    className="w-full max-w-[26rem] px-3.5 py-3 !shadow-none">
+    {spaces === null || connections === null ? <div role="alert">
+      <Text tone="danger">Couldn’t load your spaces.</Text>
+      <Button variant="ghost" preset="inline" onPress={() => setAttempt(n => n + 1)}>Retry</Button>
+    </div>
+      : spaces === undefined || (source && !connections) ? <DelayedOpeningStatus>Loading spaces</DelayedOpeningStatus>
+      : !source ? <Text tone="muted">Only the space owner can connect spaces.</Text>
+      : full ? <Text tone="muted">All eight connections are in use.</Text>
+      : !available.length ? <Text tone="muted">No other spaces you own are available to connect.</Text>
+      : selected && <Text variant="bodyCompact" className="break-words">
+        In your private <bdi>{label(source)}</bdi> chats, AI can read excerpts from shared chats in <bdi>{label(selected)}</bdi> until you disconnect.
+      </Text>}
+    <div className="mt-3 flex flex-wrap items-center gap-2">
+      {canChoose && <Button variant="primary" size="sm" radius="full" isDisabled={!selected} isPending={busy}
+        data-testid="space-access-approve" onPress={() => { if (selected && account.isCurrent()) onApprove(selected); }}>
+        Connect &amp; continue
+      </Button>}
+      <Button variant="ghost" size="sm" radius="full" isDisabled={busy} data-testid="space-access-dismiss" onPress={onDismiss}>Not now</Button>
+    </div>
+  </ChatActionCard>;
+}
+
 function SpaceDialog({ account, projectId, fromActivity, onClose }: {
   account: HomeAccount;
   fromActivity?: boolean;
@@ -192,20 +278,10 @@ function SpaceDialog({ account, projectId, fromActivity, onClose }: {
   onClose: () => void;
 }) {
   const fieldId = useId();
-  const [spaces, setSpaces] = useState<SpaceOption[] | null>();
   const [selectedId, setSelectedId] = useState(projectId);
   const [busy, setSaving] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    setSpaces(undefined);
-    void controllerClient.projects.listResult({ signal }).then(result => {
-      if (signal.aborted || !account.isCurrent()) return;
-      setSpaces(result.status === "success" ? spaceOptions(result.projects, account.expectedUserId) : null);
-    }).catch(() => { if (!signal.aborted) setSpaces(null); });
-    return () => controller.abort();
-  }, [account, attempt]);
+  const { spaces } = useOwnedSpaces(account, attempt);
   // Activity is account-wide. A space menu must never silently open a different space.
   const source = spaces?.find(space => space.id === selectedId) ?? (fromActivity ? spaces?.[0] : undefined);
 

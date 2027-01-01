@@ -354,6 +354,8 @@ const LEGACY_INTEGRATION_ONBOARDING_SHA256: &[&str] = &[
     "65f4888cf08e0f0a1dafa225e8c47567ecbd103fcac784bbe591c1980cf67033", // v8
     "cad787aee9085ad1d38585a52250df6a87df61d66ca56226b0b20ef4e30937cb", // Before opt-in browser help for credentials.
     "4367aeb4f5c665997539569b0318186e1a7bfef348c1d100ca229126e244c0fb", // Before verifying saved access with the installed skill.
+    "a15ce3fcb0b24f4aaeb1fddc6ad6891acd32f80997a2a128f5bea151ffa680e9", // Before private key entry in Desktop.
+    "879af8c86b9805cc1a88827330c0154eb58da5311aeeac9dabed91c21123b8d2", // Before direct key saving in Desktop.
 ];
 const BYOC_AI_CREDENTIALS_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -409,6 +411,7 @@ const LEGACY_SPACE_REVIEW_SHA256: &[&str] = &[
     "c917ddf46e87e354992763d1fa936c3ddcc6b57a046ae16b544d47ff8483a37e", // v7
     "9af41297524ee3507ae7152d44600eb8266c69338ebc65c0773729ec653f086d", // v8
     "0709d6aa606e18160b58c8d9bf32da847e3499b96e924711c3f016219e646f01", // v9
+    "25bf591048f586f37ac3f1fd2f3eeeca5d151d9ca510c6ca414173b0f31f0128", // v10
 ];
 const DIAGNOSTICS_OPENAI_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),

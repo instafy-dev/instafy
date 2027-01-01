@@ -17,16 +17,113 @@
   }
 }
 
-/* Match the opening window in portrait. Contract early in landscape so a
-   late WebKit resize still clears the moving keyboard. */
-.studio-context-layout[data-rotating] {
-  transition: height 230ms ease-in-out, min-height 230ms ease-in-out;
+/* The first keyboard frame can cover Send before keyboardWillShow reaches
+   WebKit. Start the chat on tap and hand off to the measured resize. */
+@keyframes studio-keyboard-start {
+  from { transform: translateY(0); }
+  33%, 100% { transform: translateY(-80px); }
 }
-@media (orientation: landscape) {
-  .studio-context-layout[data-rotating] {
-    transition-duration: 150ms;
-    transition-timing-function: ease-out;
+@media (prefers-reduced-motion: no-preference) and (orientation: portrait) {
+  .studio-context-layout[data-native-ios]:not([data-rotating], [data-keyboard-moving], [data-keyboard-open])
+    [data-testid="chat-panel-root"]:has(#studio-chat-input[data-keyboard-tap]:focus) {
+    animation: studio-keyboard-start 170ms linear;
   }
+}
+
+@keyframes studio-restore-dock {
+  from { height: 0; }
+  to { height: 3rem; }
+}
+
+/* Keep the transcript and draft together as the keyboard covers or
+   reveals the home indicator. Rotation has its own sizing animation. */
+@media (prefers-reduced-motion: no-preference) {
+  .studio-context-layout[data-native-ios][data-keyboard-moving]:not([data-rotating]) {
+    /* The keyboard is already moving by the first WebKit paint. */
+    --keyboard-timing: 300ms cubic-bezier(.15, .64, .25, 1) -10ms;
+    @media (orientation: portrait) {
+      &[data-keyboard-moving="opening"]:has([data-keyboard-tap]) {
+        /* The first resize must cover both the tap lift and the disappearing dock. */
+        --keyboard-timing: 310ms cubic-bezier(.15, .64, .25, 1) -33ms;
+      }
+    }
+    &, & [data-testid="chat-panel-root"] {
+      transition: height var(--keyboard-timing), min-height var(--keyboard-timing);
+    }
+    /* Give UIKit time to expand the web view past the old keyboard edge. */
+    &[data-keyboard-moving="closing"] {
+      --keyboard-timing: 260ms cubic-bezier(.44, .07, .45, 1);
+      /* The home inset and dock can return a few frames late. Finish
+         both before the viewport stops to avoid pulling the draft back up. */
+      & [data-testid="chat-panel-root"] {
+        transition-duration: 150ms;
+      }
+      & .chat-composer-form .mobile-chat-dock {
+        overflow: clip;
+        animation: studio-restore-dock var(--keyboard-timing);
+        animation-duration: 150ms;
+      }
+    }
+  }
+}
+
+/* UIKit briefly reports a closed keyboard while changing orientation.
+   The studio viewport keeps the open state across that gap. */
+.studio-context-layout[data-native-ios][data-keyboard-open] .chat-composer-form .mobile-chat-dock {
+  display: none;
+}
+
+/* WebKit can combine the new width and height in one layout, skipping
+   a transition. Animate from the previous visible height during a turn. */
+@keyframes studio-keyboard-turn {
+  from { height: var(--studio-rotation-start); min-height: var(--studio-rotation-start); }
+}
+.studio-context-layout[data-rotating="keyboard"] {
+  animation: studio-keyboard-turn 245ms cubic-bezier(.3, .15, .55, 1);
+}
+/* WebKit can paint the wide draft while the screen is still nearly
+   upright. Keep it near portrait width through the diagonal and tuck
+   both ends inside the rotating screen before expanding it. */
+@keyframes studio-widen-draft {
+  0%, 70% { width: 46%; }
+  28% { translate: none; }
+  48%, 62% { transform: translateX(10%) scale(.7); }
+  70% { translate: var(--draft-turn-offset, 0px) -44px; }
+}
+@media (width < 1024px) {
+  @container chat-reading-area (width > 520px) {
+    .studio-context-layout[data-keyboard-left] .chat-composer-form { --draft-turn-offset: 40cqw; }
+    .studio-context-layout[data-native-ios][data-rotating="keyboard"] .chat-composer-form:focus-within {
+      margin-inline-start: 0;
+      /* Anchor Send while the draft rewraps, before WebKit scrolls to the caret. */
+      align-content: unsafe end;
+      animation: studio-widen-draft 245ms ease-in-out;
+    }
+  }
+}
+.studio-context-layout[data-rotating="return"] {
+  /* Leave room for Send as the keyboard moves, then finish before the phone is upright. */
+  animation: studio-keyboard-turn 270ms cubic-bezier(.64, 0, .6, .48);
+}
+/* Reveal the 56px header as the keyboard moves, leaving the first
+   narrow frame enough room for both the wrapping draft and Send. */
+@keyframes studio-return-header { from { margin-top: -3.5rem; } }
+.studio-context-layout[data-rotating="return"] .studio-context-workspace:has(.chat-composer-form:focus-within) > header {
+  animation: studio-return-header 210ms ease-in;
+}
+.studio-context-layout[data-rotating="return"] .chat-composer-form:focus-within {
+  max-block-size: var(--studio-vh);
+}
+/* A one-line landscape limit can scroll a wrapping draft on the first frame. */
+.studio-context-layout[data-rotating="return"] .chat-composer-text-row--inline[data-multiline] #studio-chat-input {
+  min-height: 2lh;
+}
+/* Allow for the longer first layout when a large transcript rewraps. */
+.studio-context-layout[data-rotating="keyboard"]:has([data-chat-row-deferred]) {
+  animation-timing-function: cubic-bezier(.02, .42, .8, .9);
+}
+.studio-context-layout[data-rotating="true"] {
+  transition: height 230ms ease-in-out, min-height 230ms ease-in-out;
 }
 /* Page content, docked panes and search share the same flat working surface.
    The surrounding shell owns the outline; pages do not add another frame. */
@@ -104,6 +201,13 @@
    in the workspace. Reclaim only the separate Studio navigation row. */
 .studio-context-layout[data-wide="true"][data-preview-keyboard="short"] { --studio-context-height: 0px; }
 .studio-context-layout[data-wide="true"][data-preview-keyboard="short"] .studio-context-header { display: none; }
+/* The keyboard can leave less height than the fixed actions alone. Let
+   the whole rail scroll while the header is hidden. */
+.studio-context-layout[data-wide="true"][data-preview-keyboard="short"] [data-testid="sidebar-organization-rail"] {
+  overflow-y: auto;
+  scrollbar-width: none;
+  & [data-testid="sidebar-team-rail-list"] { flex: none; mask-image: none; }
+}
 .studio-context-layout[data-wide="false"][data-preview-keyboard="short"] .studio-context-workspace { padding-top: var(--studio-context-top); }
 .studio-context-layout[data-wide="true"] [data-testid="sidebar-context-navigation"],
 .studio-context-layout[data-wide="true"] .studio-context-drawer {
@@ -120,17 +224,6 @@
 [data-testid="mobile-left-drawer-overlay"][hidden] { display: none; }
 .studio-context-search-screen { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .studio-context-search-mobile { padding: calc(8px + var(--instafy-safe-area-inset-top)) 8px 8px; background: var(--color-slate-50); border-bottom: 1px solid var(--color-slate-200); }
-.studio-context-mobile-picker[hidden] { display: none; }
-.studio-context-mobile-picker { border-bottom: 1px solid var(--color-slate-200); }
-.studio-context-mobile-picker[data-position="bottom"] {
-  border-bottom: 0;
-  border-top: 1px solid var(--color-slate-200);
-  padding-inline: clamp(4px, calc(10vw - 28px), 12px);
-}
-@media (max-width: 359px) {
-  .studio-context-mobile-picker[data-position="bottom"] { gap: 0; }
-  .studio-context-mobile-picker[data-position="bottom"] .sidebar-path-space .text-sm { font-size: 13px; }
-}
 /* Fit whole two-line rows in landscape. If the keyboard leaves less than
    one row, use all remaining space and scroll the actions with the list. */
 @supports (height: round(down, 5px, 2px)) {
@@ -145,7 +238,6 @@
   .studio-chat-picker-list { flex: none; overflow: visible; }
 }
 .dark .studio-context-header, .dark .studio-context-search-mobile { background: var(--color-studio-dark-rail); border-color: var(--color-studio-dark-divider); color: var(--color-slate-100); }
-.dark .studio-context-mobile-picker { border-color: var(--color-studio-dark-divider); }
 @media (pointer: coarse) {
   .studio-context-slot .studio-search-field { min-height: 48px; }
   .studio-context-header .studio-desktop-search-trigger { min-height: 44px; min-width: 44px; }
@@ -260,7 +352,7 @@
   background: var(--studio-navigation-divider);
 }
 
-/* A flat neutral bridge connects Home or the selected team to its controls. The
+/* A flat neutral bridge connects the selected rail item to its controls. The
    wider, eased shoulders flow into the 64px rail edge instead of ending as
    a colored button. Keep the actual logo's identity color and focus ring. */
 .studio-context-layout[data-linked-navigation="true"] [data-testid="sidebar-organization-rail"],
@@ -295,6 +387,7 @@
   background: var(--studio-organization-surface, var(--color-slate-50));
 }
 .studio-context-layout[data-wide="true"][data-titlebar-free="true"] [data-testid="sidebar-organization-rail"]::before {
+  --studio-native-cap-height: var(--studio-context-height);
   --studio-native-cap-foot: #000;
   content: "";
   position: absolute;
@@ -303,19 +396,32 @@
   left: 100%;
   top: 0;
   width: calc(3 * var(--studio-navigation-bend));
-  height: calc(var(--studio-context-height) + var(--studio-navigation-bend));
+  height: calc(var(--studio-native-cap-height) + var(--studio-navigation-bend));
   /* Two rectangles, the cap's outward turn, then inward turns at its foot
      and at the window's top edge. The mask shapes one flat surface. */
   mask:
-    linear-gradient(#000, #000) left top / calc(2 * var(--studio-navigation-bend)) calc(var(--studio-context-height) - var(--studio-navigation-bend)) no-repeat,
-    linear-gradient(#000, #000) left top / var(--studio-navigation-bend) var(--studio-context-height) no-repeat,
+    linear-gradient(#000, #000) left top / calc(2 * var(--studio-navigation-bend)) calc(var(--studio-native-cap-height) - var(--studio-navigation-bend)) no-repeat,
+    linear-gradient(#000, #000) left top / var(--studio-navigation-bend) var(--studio-native-cap-height) no-repeat,
     radial-gradient(circle at top left, #000 calc(var(--studio-navigation-bend) - 0.5px), transparent var(--studio-navigation-bend))
-      var(--studio-navigation-bend) calc(var(--studio-context-height) - var(--studio-navigation-bend)) / var(--studio-navigation-bend) var(--studio-navigation-bend) no-repeat,
+      var(--studio-navigation-bend) calc(var(--studio-native-cap-height) - var(--studio-navigation-bend)) / var(--studio-navigation-bend) var(--studio-navigation-bend) no-repeat,
     radial-gradient(circle at bottom right, transparent calc(var(--studio-navigation-bend) - 0.5px), var(--studio-native-cap-foot) var(--studio-navigation-bend))
-      left var(--studio-context-height) / var(--studio-navigation-bend) var(--studio-navigation-bend) no-repeat,
+      left var(--studio-native-cap-height) / var(--studio-navigation-bend) var(--studio-navigation-bend) no-repeat,
     radial-gradient(circle at bottom right, transparent calc(var(--studio-navigation-bend) - 0.5px), #000 var(--studio-navigation-bend))
       calc(2 * var(--studio-navigation-bend)) top / var(--studio-navigation-bend) var(--studio-navigation-bend) no-repeat;
   background: var(--studio-organization-surface, var(--color-slate-50));
+}
+/* Home sits directly below the window controls. Meet the top of its centered
+   h-11 button with a single flat edge, trimming both opposing curves. */
+.studio-context-layout[data-wide="true"][data-titlebar-free="true"][data-linked-navigation="true"] [data-testid="sidebar-organization-rail"]:has([data-testid="sidebar-home-button"][aria-current="page"])::before {
+  --studio-native-cap-height: calc(var(--studio-context-height) + (var(--studio-context-height) - 2.75rem) / 2);
+  --studio-native-cap-foot: transparent;
+}
+.studio-context-layout[data-wide="true"][data-titlebar-free="true"][data-linked-navigation="true"] [data-testid="sidebar-home-button"][aria-current="page"] {
+  translate: none;
+  scale: none;
+}
+.studio-context-layout[data-wide="true"][data-titlebar-free="true"][data-linked-navigation="true"] [data-testid="sidebar-home-button"][aria-current="page"]::after {
+  mask: linear-gradient(transparent 14px, #000 14px);
 }
 /* The global working-surface corner occupies this same area. Let its shared
    arc supply the fill and outline instead of covering the stroke with the cap. */

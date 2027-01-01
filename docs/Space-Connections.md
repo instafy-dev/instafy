@@ -5,9 +5,12 @@ phone you can also tap the chats icon beside the composer, then **Home**.
 Back returns to the previous conversation or page. Switching accounts switches
 which Home you open.
 
-The first time you choose Home, Instafy creates a personal space and its
-default chat. It has its own files, agent settings, runtime and billing.
-You can start other chats there with **New chat**. If the default chat is
+The first time you choose Home, Instafy creates a personal space with its
+own files, agent settings, runtime and billing. Its default private chat
+starts as **General**. You can rename it in chat history. Home still opens
+the same chat after you rename it.
+You can start other chats there with **New chat**. When the sidebar is
+narrow, use **+** beside **Recent chats**. If the default chat is
 archived, hidden or deleted, opening Home creates a new private chat in the
 same space. Visiting Activity or following a bookmark alone creates nothing.
 
@@ -28,6 +31,25 @@ confirm **Connect space**. This saves the connection immediately. It applies to
 your one-on-one chats in the receiving space. Each space can have up to eight
 connections. A new Home starts with none.
 
+You can also ask from a private one-on-one chat in **any space you own**.
+For example, ask “What’s blocking the launch in the Design space?” If a
+connection is missing, the agent can offer **Connect a space?** in the chat.
+Studio shows the suggested space in the question when your message names
+it uniquely. Choose **Change** to pick another available space. When no
+name matches, Studio can suggest the only available space. If the name is
+ambiguous or already connected, you choose explicitly.
+Check the names and the scope of access, then press
+**Connect & continue**. Studio saves the same one-way connection as the
+space menu and asks the same agent to continue in that chat. **Not now**
+leaves access unchanged. A typed answer never grants access.
+
+The connection lasts until you disconnect it and covers your other private
+chats in the receiving space too. It doesn’t include scheduled reviews.
+If the connection succeeded but the follow-up didn’t start, **Retry** checks
+that the same connection is active and sends just the follow-up.
+If you switch accounts or chats during approval, check
+**Connected spaces** in the original space before continuing.
+
 Ask “What changed across my spaces, and what needs my attention next?”
 In Home, a broad catch-up such as “What needs my attention?” covers shared
 chats in Home and any spaces you connected. In an ordinary space, ask
@@ -37,7 +59,12 @@ Octo can answer in the same conversation with links back to the source chats.
 Links in the current space show just the chat title. For another connected
 space, the link includes its name when available, such as **Design review › Mobile
 checkout**. Selecting a source rechecks the connection and opens the chat in its own space.
-Use Back to return to the briefing.
+After following a chat link, use the arrow below the title to return to
+the previous chat. It shows the chat name and, when you crossed spaces,
+the space name. On a touchscreen you can also swipe right across the
+conversation. Each step takes you back one link. Opening a chat directly
+or reloading it shows no return arrow. You can still use the browser’s
+Back and Forward buttons to revisit earlier pages.
 
 In an assistant paragraph or list item, three or more adjacent connected chat links
 appear as the first chat and a **+N** button. Expand the group to see the
@@ -126,7 +153,7 @@ Without this hint, ask about connected spaces explicitly.
 | `GET /me/home` | Read the shortcut or null. `personalSpace: true` signals support and `home.isPersonalHome` identifies an existing personal binding. |
 | `POST /me/home` | Send `userId` to resolve or create the personal space and default chat. An explicit `projectId` retains legacy selection semantics and cannot displace an existing binding. |
 | `GET /projects/:source/connections` | List the owner's active grants. |
-| `POST /projects/:source/connections` | Connect `targetProjectId` with optional `includeReviews`. |
+| `POST /projects/:source/connections` | Connect `targetProjectId` with optional `includeReviews`. In chat, Studio includes `requestMessageId` and leaves reviews off. |
 | `DELETE /projects/:source/connections/:id` | Revoke this exact grant. |
 | `GET /projects/:source/connections/conversations` | List shared activity. Pass `targetProjectId` for one space and its optional `cursor` for older chats. |
 | `GET /projects/:source/connections/:target/chats/:chat/messages` | Read a shared chat, with an optional `cursor` for older messages. |
@@ -142,3 +169,19 @@ managed review sees only connections with review permission. A normal prompt
 automation, child job or autonomous continuation cannot use a person's
 interactive permission. The review and reminder paths also check connected
 evidence at submission, listing, scheduling and delivery.
+
+On an eligible interactive turn the controller can set `spaceAccessRequests`
+on the lease. When the source has no active grants, `spaceConnectionsEmpty`
+lets the routing step offer the picker immediately for an explicit request
+that needs another space. Otherwise the agent checks the connected-space
+list. A failed lookup or a chat without messages cannot establish that a
+connection is missing. Both paths use the same `request_space_access` action
+without arguments. Studio supplies the picker and submits the owner's choice
+with their session.
+
+The controller checks that the original private
+turn is still current and consumes its card in the same transaction as the
+grant. The follow-up uses the card’s ID to prevent duplicate sends. Studio
+shows a short connection notice in the conversation. It passes the original
+question and approved project ID to the agent separately. The picker label
+is only used for display.

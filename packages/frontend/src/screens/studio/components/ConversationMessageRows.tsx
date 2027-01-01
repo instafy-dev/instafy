@@ -1,10 +1,11 @@
+import { ChatRowGroups } from "./ChatRowGroups";
 import { ReplyRowText, useReplyRowLayout } from "./useReplyRowLayout";
-import { isAutomaticGoalStep } from "../../../conversations/conversationGoals";
+import { promptNoticeKind } from "./chatPromptNotice";
 import { usePromptSendFailureVersion } from "../../../conversations/sentPromptRegistry";
 import { isReplyDraftMessage } from "../../../conversations/replyDrafts";
 import { showsTurnEngineSpeakerLine } from "../../../conversations/runFailurePresentation";
 import { useChatTextSize } from "../../../theme/ThemeProvider";
-import { memo, useEffect, useMemo, type ComponentProps, type JSX, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { memo, useEffect, useMemo, type ComponentProps, type JSX, type MouseEvent as ReactMouseEvent } from "react";
 import type { ChatMessage } from "../types";
 import { isCurrentUserChatMessage } from "./chatMessageDetailHelpers";
 import { repeatedHandoffQuote } from "./agentHandoffDraft";
@@ -21,19 +22,18 @@ import {
   shouldShowAssistantIdentityForMessage,
 } from "./chatAssistantIdentity";
 import { shouldAssistantMessagesShareVisualGroup } from "./assistantMessageGrouping";
-import { ChatBubbleRow } from "./ChatBubbleRow";
+import { ChatBubbleRow, ChatBubbleSpeaker } from "./ChatBubbleRow";
 import { ChatSiteContext, ChatSiteSettledProvider, ChatSiteSoFarContext, conversationSite, useKnownChatSite } from "./chatSiteContext";
 import { ChatLaterChangesContext, conversationLaterChanges } from "./chatLaterChanges";
 import type { ChatSpeakerMarker } from "./chatSpeakerMarker";
 import {
   AssistantMessageEntry,
   NotchedMessageShell,
-  BrowserRequestNoticeRow,
-  GoalStepNoticeRow,
+  PromptNoticeRow,
   extractChatAttachments,
   UserMessageBubble,
 } from "./ChatMessageEntries";
-import { isBrowserNoticePrompt, isUnsentBrowserNoticePrompt } from "./browserHandBack";
+import { isUnsentBrowserNoticePrompt } from "./browserHandBack";
 import {
   AssistantSpeakerIdentityLabel,
   TurnEngineSpeakerLine,
@@ -67,8 +67,8 @@ import { isRecord } from "../../../utils/isRecord";
  * opened). That line is nobody's bubble, though its prompt names a person.
  */
 function neighborInGroup(neighbor: ChatMessage | undefined): ChatMessage | null {
-  if (!neighbor || isAutomaticGoalStep(neighbor)) return null;
-  return isBrowserNoticePrompt(neighbor) && !isUnsentBrowserNoticePrompt(neighbor) ? null : neighbor;
+  if (!neighbor) return null;
+  return promptNoticeKind(neighbor) && !isUnsentBrowserNoticePrompt(neighbor) ? null : neighbor;
 }
 
 function stringField(value: unknown): string {
@@ -312,6 +312,7 @@ const TranscriptRows = memo(function TranscriptRows({
   const showsSignInLine = useReplySignInLineGate(messages);
 
   const rows: JSX.Element[] = [];
+  const jobKeys = new Set<string>();
   const anchorMessageId = targetedMessageId ?? getConversationScrollAnchorMessageId(scrollSnapshotKey);
   const anchorIndex = anchorMessageId ? messages.findIndex((message) => message.id === anchorMessageId) : -1;
   const assistantContextMessages = allConversationMessages ?? messages;
@@ -344,26 +345,18 @@ const TranscriptRows = memo(function TranscriptRows({
         }
         // A one-line notice has a row of its own too, so that a chat can be
         // opened at it and keep its place by it.
-        const pushNotice = (notice: ReactNode) => rows.push(
-          <DeferredChatMessageRow key={message.id} message={message} layoutKey="notice" eager eligible={false}
-            targeted={message.id === targetedMessageId} highlighted={message.id === highlightedMessageId}>
-            {notice}
-          </DeferredChatMessageRow>,
-        );
-        // A continuation sent to Instafy's browser for a card reads as a
-        // one-line notice, not as a message the person wrote. One whose
-        // dispatch failed shows nothing; a card keeps its button with the
-        // error. A chat opened at one shows it all the same: it was stored. A
-        // hand-back of what the browser found never comes here: its turn is
-        // part of the browser turn's row (routedBrowserFold.ts).
-        if (message.role === "user" && isBrowserNoticePrompt(message)) {
+        const notice = promptNoticeKind(message);
+        if (notice) {
+          // A refused browser send leaves the button on its card. A chat
+          // opened at this message still shows it, since it was stored.
           if (!isUnsentBrowserNoticePrompt(message) || message.id === targetedMessageId) {
-            pushNotice(<BrowserRequestNoticeRow message={message} />);
+            rows.push(
+              <DeferredChatMessageRow key={message.id} message={message} layoutKey="notice" eager eligible={false}
+                targeted={message.id === targetedMessageId} highlighted={message.id === highlightedMessageId}>
+                <PromptNoticeRow message={message} kind={notice} />
+              </DeferredChatMessageRow>,
+            );
           }
-          continue;
-        }
-        if (isAutomaticGoalStep(message)) {
-          pushNotice(<GoalStepNoticeRow message={message} />);
           continue;
         }
         const normalizedCurrentUserId = typeof currentUserId === "string" ? currentUserId.trim() : "";
@@ -473,6 +466,7 @@ const TranscriptRows = memo(function TranscriptRows({
             ? activeAssistantAvatarMotion.motion
             : "idle";
         const isAgentJobThreadMessage = normalizedMessageType === "agent_job_thread";
+        if (isAgentJobThreadMessage) jobKeys.add(message.id);
         // A chat opened at a turn's answer shows it in the turn's own row, as ever.
         // Any other message it is opened at says who wrote it, and all its words.
         const isOpenedMessage = message.id === targetedMessageId && !isAgentJobThreadMessage;
@@ -530,6 +524,22 @@ const TranscriptRows = memo(function TranscriptRows({
         const threadTerminalStatusMarker = showInlineNarrowSpeakerIdentity
           ? resolveThreadTerminalStatusMarker(message)
           : null;
+        const inlineSpeakerIdentity = showInlineNarrowSpeakerIdentity && !quietSoloReply ? (
+          <AssistantSpeakerIdentityLabel
+            handle={assistantHandleForMessage}
+            timestamp={message.timestamp}
+            metadata={messageMetadata}
+            agentIdentity={messageAgentIdentity}
+            motion={messageAssistantAvatarMotion}
+            avatarVisibility={usesAssistantAvatarRail ? "always" : "narrow"}
+            statusMarker={threadTerminalStatusMarker}
+          />
+        ) : null;
+        // A standalone turn can lay its speaker and activity out together.
+        // Multi-agent workflows keep the speaker on their shared avatar rail.
+        const threadSpeaker = isAgentJobThreadMessage && !usesAssistantAvatarRail && inlineSpeakerIdentity
+          ? <ChatBubbleSpeaker>{inlineSpeakerIdentity}</ChatBubbleSpeaker>
+          : null;
         const showNotch = isGroupTail && (trimmedContent.length > 0 || hasFileChanges || hasImageAttachments);
         const hasOwnUserStartBoundaryRisk =
           trimmedContent.length >= 96 ||
@@ -577,6 +587,7 @@ const TranscriptRows = memo(function TranscriptRows({
               showNotch={showNotch}
               showAgentIdentityAvatar={showAssistantIdentityAvatar}
               showAgentThreadHeaderIdentity={false}
+              threadSpeaker={threadSpeaker}
               runStatusShownInEntryHeader={threadTerminalStatusMarker !== null}
               defaultPlanExpanded={firstPlanMessageId !== null && message.id === firstPlanMessageId}
               onRequestActions={onRequestActions}
@@ -634,17 +645,6 @@ const TranscriptRows = memo(function TranscriptRows({
               avatarVisibility="narrow"
             />
           ) : null;
-        const inlineSpeakerIdentity = showInlineNarrowSpeakerIdentity && !quietSoloReply ? (
-          <AssistantSpeakerIdentityLabel
-            handle={assistantHandleForMessage}
-            timestamp={message.timestamp}
-            metadata={messageMetadata}
-            agentIdentity={messageAgentIdentity}
-            motion={messageAssistantAvatarMotion}
-            avatarVisibility={usesAssistantAvatarRail ? "always" : "narrow"}
-            statusMarker={threadTerminalStatusMarker}
-          />
-        ) : null;
         // A reply a turn engine ran says so in one line under its header
         // (docs/Local-Engine-Turns.md 5.7), and so does the one the viewer's
         // own sign-in ran, once they have more than one (11.20). Where the
@@ -702,7 +702,7 @@ const TranscriptRows = memo(function TranscriptRows({
             align={isLeftAligned ? "left" : "right"}
             avatar={avatar}
             collapseAvatarOnNarrow={avatar !== null}
-            speakerIdentity={speakerIdentity}
+            speakerIdentity={threadSpeaker ? null : speakerIdentity}
             narrowSpeakerIdentity={narrowSpeakerIdentity}
             speakerMarker={speakerMarker}
             onContextMenu={
@@ -728,7 +728,9 @@ const TranscriptRows = memo(function TranscriptRows({
       <ChatSiteSoFarContext.Provider value={site}>
         <ChatSiteSettledProvider historyReady={historyReady} chatKey={conversationLocalId}>
           <ChatLaterChangesContext.Provider value={laterChanges}>
-            <DeferredChatRows key={conversationLocalId} messageCount={messages.length}>{rows}</DeferredChatRows>
+            <DeferredChatRows key={conversationLocalId} messageCount={messages.length}>
+              <ChatRowGroups rows={rows} jobKeys={jobKeys} />
+            </DeferredChatRows>
           </ChatLaterChangesContext.Provider>
         </ChatSiteSettledProvider>
       </ChatSiteSoFarContext.Provider>

@@ -117,6 +117,21 @@ describe("persisted run stop notice", () => {
       continuedStopMessageId: "stop-1", continuedRunIds: ["run-1", "run-2"], ...choiceAnswerMetadata("octo"),
     });
   });
+  it("retries the original question after a space approval, never its display line", async () => {
+    const card: ChatMessage = {
+      id: crypto.randomUUID(), role: "assistant", content: "", timestamp: 1,
+      metadata: { runId: "run-1", messageType: "action_request", details: { spaceAccess: true } },
+    };
+    const resumed = { ...asked, id: "approved", content: "Connected @other", metadata: {
+      runId: "run-2", prompt_metadata: { ...choiceAnswerMetadata("octo"), spaceAccessReply: card.id },
+    } };
+    await render({ messages: [asked, resumed, notice] });
+    expect(controls!.canContinue(notice)).toBe(false);
+    await render({ messages: [asked, card, resumed, notice] });
+    await act(async () => { await controls!.onContinue(notice); });
+    expect(submit.mock.calls[0]?.[0]?.message).toBe(WARRANTY);
+  });
+
   it("hides Continue while busy or read-only and rechecks capability on activation", async () => {
     await render({ busy: true }); expect(container.querySelector('[data-testid="chat-run-stop-continue"]')).toBeNull();
     await render({ busy: false, canWrite: false }); await controls!.onContinue(notice); expect(submit).not.toHaveBeenCalled();

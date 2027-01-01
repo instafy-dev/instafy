@@ -93,8 +93,8 @@ Managed Instafy AI can run without a user-provided provider key and burn the sha
   see [Web search for Instafy AI](#web-search-for-instafy-ai)
 - Set `BILLING_UNITS_PER_USD` if you want the UI to expose USD equivalents for the shared balance
 
-A person's spaces run on their default AI connection when they have one, and on managed AI
-otherwise. When managed AI is available, the first personal ChatGPT setup offers a
+By default, spaces use a person's default AI connection when they have one and can use
+managed AI otherwise. When managed AI is available, the first personal ChatGPT setup offers a
 preselected account-wide default. Clear **Use ChatGPT as my default AI** before signing
 in to keep using the included allowance. Pre-existing accounts keep their saved choices.
 
@@ -400,6 +400,38 @@ Starter guidance with the current defaults:
   then, but that day's top-up is still to come: the first time a later read or charge finds it
   under the limit, that day, it is topped back up, at whatever hour that is, by however much it
   fell (`attempt_daily_refill` and `daily_window_allows` in `credits.rs`)
+
+### Turn off Instafy AI in a space
+
+A space owner can open **Space settings → Overview** and turn off
+**Allow Instafy AI**. Members can see the setting. Existing spaces start with it on.
+Turning it on leaves the deployment's AI settings, account limits and any stricter
+automation requirements in force.
+
+When it is off, choose a personal subscription or API key in **Your AI → Connections**.
+Make it your default or choose it for an agent. If no eligible connection exists, the
+controller refuses turns that require Instafy AI. This also applies to automations,
+delegated work and retries. Changing the setting doesn't change anyone's default or
+share a login. A personal API key can still incur charges from its provider.
+
+You can still use Instafy Cloud. [Machines](#credits-only-instafy-cloud-runtimes)
+and [tunnels](#credits-only-tunnels) have their own rates. To use one particular
+subscription for an automation, keep that connection's specific requirements in place.
+The space setting permits any otherwise eligible personal connection.
+
+Wait for active managed turns to finish or stop them before switching off. Blocked
+queued jobs cannot acquire a lease. The controller settles them through the existing
+failed-job process and refunds unused reservations. Already incurred usage can still
+settle. A later change to the setting does not resubmit failed work.
+
+For self-hosted upgrades, apply `20261230093000_project_ai_policies.sql` before
+updating the controller, then update the proxies and clients. The controller checks
+eligibility before reserving credits and granting or renewing work. A controller-connected
+proxy also checks the signed space on each managed request, including requests using a
+cached or static key. Only HTTP 204 from `POST /internal/managed-ai/authorize` permits
+the request. Upgrade the controller first because old controllers lack this route.
+An old proxy cannot recheck already issued tokens. Standalone proxies without a
+controller have no notion of spaces.
 
 ### Web search for Instafy AI
 
@@ -953,6 +985,8 @@ records which jobs run on the platform key and which tokens they hold:
   body.
 
 ## Controller Endpoints
+- `GET /projects/{projectId}/ai-policy` returns `projectId`, `allowManagedAi` and `canEdit` for signed-in space members.
+- `PUT /projects/{projectId}/ai-policy` accepts `{"allowManagedAi":false}` or `{"allowManagedAi":true}` from the space owner and returns the updated setting. An active managed lease prevents switching off with HTTP 409.
 - `GET /credits/status` — current team credit balance/limit.
 - `GET /credits/ledger` — recent burn/refill events. An Instafy AI turn's web searches are a
   `managed_ai_web_search` row of their own (`metadata.promptId`, `jobId`, `webSearch.searches` and

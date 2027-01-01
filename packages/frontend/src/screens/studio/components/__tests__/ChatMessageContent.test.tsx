@@ -7,6 +7,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MessageContent } from "../ChatMessageContent";
+import * as dialect from "../chatMessageDialect";
 import { AssistantMessageEntry, ChatRuntimeActivityContext, UserMessageBubble } from "../ChatMessageEntries";
 import type { ChatMessage } from "../../types";
 
@@ -58,12 +59,15 @@ vi.mock("../../../../conversations/ConversationsProvider", () => ({
   },
 }));
 
-vi.mock("../../../../conversations/ConversationMessageMetadata", () => ({
-  useConversationMessageMetadata: () => ({
-    resolveConversationLocalId: (id: string) => resolveConversationByController(id)?.localId ?? null,
-    extraAgentHandles: ["custom-agent"],
-  }),
-}));
+vi.mock("../../../../conversations/ConversationMessageMetadata", () => {
+  const extraAgentHandles = ["custom-agent"];
+  return {
+    useConversationMessageMetadata: () => ({
+      resolveConversationLocalId: (id: string) => resolveConversationByController(id)?.localId ?? null,
+      extraAgentHandles,
+    }),
+  };
+});
 
 vi.mock("../../../../conversations/useConversation", () => ({
   useConversation: () => {
@@ -155,6 +159,21 @@ describe("ChatMessageContent", () => {
 
     expect(Array.from(container.querySelectorAll('[data-testid="chat-agent-mention"]')).map((node) => node.textContent))
       .toEqual(["@custom-agent", "@supplied-agent", "@octo"]);
+  });
+
+  it("routes ordinary chat links through the current owner without bypassing a refusal", async () => {
+    const open = vi.fn(() => false);
+    const chat = "f72f60cc-91c3-4629-9870-8d0b46618ff1";
+    resolveConversationByController.mockReturnValue({ localId: "wrong-chat" });
+    await act(async () => root.render(
+      <ConversationMessageContext.Provider value={open}>
+        <MessageContent projectId="current" content={`See [[conversation:${chat}|Review]].`} />
+      </ConversationMessageContext.Provider>,
+    ));
+    container.querySelector<HTMLButtonElement>('[data-testid="chat-message-inline-reference"]')!.click();
+    expect(open).toHaveBeenCalledWith({ projectId: "current", conversationControllerId: chat });
+    expect(openConversationTab).not.toHaveBeenCalled();
+    expect(showStatusMock).toHaveBeenCalledOnce();
   });
 
   it("keeps a connected citation scoped even when a local ID appears to match", async () => {
@@ -1056,6 +1075,63 @@ describe("ChatMessageContent", () => {
     expect(container.textContent).not.toContain("```");
     expect(container.textContent).toContain("Before");
     expect(container.textContent).toContain("After");
+  });
+
+  it("pauses only the offscreen sweep and keeps the growing draft and word arrivals live", async () => {
+    let deliver!: (entries: { isIntersecting: boolean }[]) => void;
+    const disconnect = vi.fn();
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(callback: typeof deliver) { deliver = callback; }
+      observe() {}
+      disconnect = disconnect;
+    });
+    try {
+      const render = (content: string, draft = true) => act(async () => {
+        root.render(<MessageContent isReplyDraft={draft} content={content} />);
+      });
+      await render("Answer");
+      const tail = container.querySelector<HTMLElement>(".chat-reply-tail")!;
+      deliver([{ isIntersecting: false }]);
+      expect(tail.style.animationPlayState).toBe("paused");
+      await render("Answer grows");
+      expect(tail.textContent).toBe("Answer grows");
+      expect(tail.style.animationPlayState).toBe("paused");
+      expect(tail.querySelector("span")!.style.animationPlayState).toBe("");
+      deliver([{ isIntersecting: true }]);
+      expect(tail.style.animationPlayState).toBe("");
+      await render("Answer grows", false);
+      expect(disconnect).toHaveBeenCalledOnce();
+      expect(container.querySelector(".chat-reply-tail")).toBeNull();
+      expect(container.textContent).toContain("Answer grows");
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("reuses completed inline text only while the draft and mention rules allow it", async () => {
+    const tokenize = vi.spyOn(dialect, "tokenizeChatLine");
+    const start = "Ask @clarity for **help**";
+    const handles = ["clarity"];
+    const render = (content: string, mentions = handles) => act(async () => {
+      root.render(<MessageContent isReplyDraft content={content} mentionableAgentHandles={mentions} />);
+    });
+    try {
+      await render(start + "\n\n**Answer");
+      expect(container.querySelector('[data-testid="chat-agent-mention"]')?.textContent).toBe("@clarity");
+      expect(container.querySelector(".chat-reply-tail")?.textContent).toBe("Answer");
+      tokenize.mockClear();
+      await render(start + "\n\n**Answer grows**");
+      expect(tokenize.mock.calls.some(([line]) => line === start)).toBe(false);
+      expect(container.querySelector(".chat-reply-tail")?.textContent).toBe("Answer grows");
+      await render(start + "\n\nRevised", []);
+      expect(container.querySelector('[data-testid="chat-agent-mention"]')).toBeNull();
+      await render("Replaced\n\n" + start);
+      expect(container.textContent).not.toContain("Revised");
+      expect(container.querySelector(".chat-reply-tail")?.textContent).toBe("help");
+      await render("Name | Count\n--- | ---\nA | 1");
+      expect(container.querySelector("table")?.textContent).toContain("Count");
+      expect(container.querySelectorAll("p")).toHaveLength(0);
+    } finally {
+      tokenize.mockRestore();
+    }
   });
 
   it("keeps the previous line shimmering until a bold heading has text", async () => {

@@ -1,3 +1,5 @@
+export { openAutomationReportReceipt, type AutomationReportConnection } from "../services/automationReportConnection";
+export { waitForAutomationReportReceipt } from "../services/automationReportReceipt";
 export { controllerClient } from "../sdk/instafy/controllerClient";
 // Feature modules composed from outside this repository (the private feature
 // manifest) destructure these helpers from this module's namespace at

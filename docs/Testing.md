@@ -1364,7 +1364,9 @@ Docker Hub as the fallback.
   check refuses any changed digest. Official `library/` images are read from
   `public.ecr.aws/docker/library` first, which serves the same digests without
   Docker Hub's anonymous limit, and from Docker Hub only when ECR Public fails.
-  `docker/dockerfile` and `moby/buildkit` come from Docker Hub. It skips images
+  The mirror pulls `moby/buildkit` from Docker Hub. Service builds use the
+  Dockerfile frontend bundled with that pinned builder, avoiding an extra
+  registry request before the first build step. The mirror skips images
   whose manifest, tag and child manifests GHCR already serves, retries rate
   limits with backoff, and then proves anonymously that every digest, tag and
   child manifest resolves. A copy cut short by a rate limit fails the run and is
@@ -1943,7 +1945,7 @@ Android system Back, native keyboard ordering, iPhone Safari/WKWebView and the p
 shell still need explicit smoke checks against the candidate assets.
 
 The three mobile navigation viewport cases use the production header, overview-only dock policy,
-destination bar and compact picker. They verify no extra bottom row in a conversation, stable
+destination bar and compact picker. They verify that conversations omit the overview bar, stable
 Home/Chats/Spaces overview destinations, direct-entry Chats fallback, exact Back/Forward visits,
 remote-only space selection without legacy store mutation, and retained input/picker geometry
 across simulated keyboard transitions. Project access/data and the retained draft are inert
@@ -1968,6 +1970,13 @@ more fixtures. Run the same eight fixtures locally with:
 node --test scripts/shared-browser-cobrowsing-e2e.test.mjs
 node scripts/shared-browser-cobrowsing-e2e.mjs
 ```
+
+The page-reading and step-time fixtures run their controllers with a fresh
+private copy of Playwright built by the runtime image installer. The fixture
+driver uses stock Playwright. The step-time fixture counts Chromium node
+adoptions on a 535-control planner to catch a return to transferring every
+match. Page reading checks an indexed click after scrolling past 1,000 seats,
+a custom control's label and a withheld page's action messages.
 
 The fixture creates two loopback websites and a disposable browser profile. It
 executes the production approval/tool scripts, grants routine browsing once,

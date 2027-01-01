@@ -566,7 +566,13 @@ async fn send_proxy_request(addr: SocketAddr, signing_secret: &str) -> Result<re
 }
 
 fn issue_proxy_token(secret: &str) -> String {
-    issue_proxy_token_with_claims(secret, "project-123", "runtime-456", Some("run-789"), None)
+    issue_proxy_token_with_claims(
+        secret,
+        "11111111-1111-4111-8111-111111111111",
+        "runtime-456",
+        Some("run-789"),
+        None,
+    )
 }
 
 fn issue_proxy_token_with_claims(
@@ -819,6 +825,10 @@ async fn spawn_controller_with_state(state: ControllerState) -> Result<Controlle
     // still logged.
     let router = Router::new()
         .route("/healthz", get(controller_health_handler))
+        .route(
+            "/internal/managed-ai/authorize",
+            post(|| async { StatusCode::NO_CONTENT }),
+        )
         .route(
             "/internal/credentials/:credential_id",
             get(controller_credential_handler),

@@ -1530,6 +1530,32 @@ checks), the same plain scripts the Desktop Personal Browser uses. runtime-agent
 source into its binary and passes the composed controller script to Node on
 stdin, because together they exceed the 128 KiB Linux limit for one argument.
 
+**One process per action.** The first call starts a fresh controller. After
+a successful call, the MCP server can prepare one fresh Node process for
+the next step while the model decides what to do. It skips this after
+a handoff or tab close. An unused process expires within eight seconds
+and belongs to the same registered process group as the rest of the run.
+Preparing a process costs an extra Playwright import if no step follows.
+
+Both runtime images build a private Playwright copy for the controller.
+It loads the Chromium API and protocol validators immediately. Playwright's
+CLI, MCP schemas and optional tools for YAML, JSON5, interactive prompts,
+source maps and file watching initialize on first use. Normal controller
+steps skip that work. There is no runtime code cache. The global Playwright
+package used by workspace tools is unchanged. See
+[Runtime image builds](Runtime-Image-Builds.md) for the version and integrity checks.
+
+The launcher reads exactly the embedded source length supplied by the
+runtime binary and loads the validated Playwright package. It then waits
+on a private pipe. Only the serialized action lane can send one JSON
+request, after checking the run's terminal consent state. The request
+stays out of executable source and process arguments. Each action reads
+the current workspace site rules and authority, connects to Chromium,
+applies the download guard and verifies the target. Closing the pipe
+without a request takes no action. If preparation failed or expired,
+the server can start a fresh process before sending the request. It
+never resends a dispatched request.
+
 **Redaction, on every site and in both modes.** Snapshot text, title, address,
 control names and link targets, `status`, the action log (`actions.jsonl`, which
 anyone with read access to the project can see), approval labels and the
@@ -2256,15 +2282,43 @@ supports tool search, and in a code-mode turn they were then left out of the
 `exec` tool's description, so every fresh browser turn's first step listed
 `ALL_TOOLS` to find them. The bounded browser servers opt out of that
 (`omit_tools_from = ["deferred"]`), as the device broker of a granted turn does,
-and the run text names the tools as a turn calls them
-(`text(await tools.mcp__instafy_shared_browser__snapshot({}))` in a code cell).
-That example prints the step's whole result, and the run text says to print it,
-or only the part a turn needs of a page the step returned: a step that failed or
-returned no page has only its message (no page, so no `title` or `visibleText`),
-and a turn that printed only those two fields read an address with no page and a
-site it couldn't reach as "undefined undefined". A page is not printed whole by
-rule: a cell that printed three whole pages passed code mode's output limit and
-lost the middle one.
+and the run text names the tools as a turn calls them. The Shared Browser
+example in a code cell is
+
+```js
+const r = await tools.mcp__instafy_shared_browser__snapshot({rows:true});
+text(r.isError ? r : r.structuredContent ?? r);
+```
+
+This keeps the full error when a call fails. On success it prints the
+structured result, including any message, without repeating the step summary.
+For large results a cell can print the details it needs, keeping any messages
+and errors. Printing just the title and visible text can hide a failure, and
+printing multiple complete pages can exceed the cell's output limit.
+
+A normal Shared Browser action can already return the fresh reading needed
+for the next step. Use the index and `snapshotId` together from the latest
+reading of the active tab that lists the target. For a known tab,
+`snapshot({tabId})` selects and reads it in one step. `select_tab` by itself
+returns tab information. The controller still checks every target against
+the live page. A changed page, a stale target, a timed-out step or resuming
+after human input needs a new reading. Follow busy, withheld and stop
+messages first. No explicit read is suppressed or answered from a cache.
+The separate Personal Browser still requires a fresh snapshot before each
+indexed action.
+
+Shared Browser MCP calls to `snapshot`, `navigate`, `open_tab`, `click`,
+`type`, `choose`, `press` and `scroll` accept an optional boolean `rows`.
+Omitting it or passing `false` keeps the original `interactiveElements`
+objects. With `true`, the server can replace that field with `controlRows`.
+Each row has the explicit index, label and tag, followed by an object of
+all remaining attributes when present. For example, `[7,"Times","a",{"href":"/times"}]`
+represents `{"index":7,"label":"Times","tag":"a","href":"/times"}`.
+The compact form preserves order, omission counts, masking, activity data
+and the rest of the response. It needs no earlier snapshot to decode.
+The server consumes the option before validating the underlying action
+and converts controls only after the controller returns a masked result.
+An unfamiliar control shape keeps the original list intact.
 
 A step's result holds its page once. The page, with everything else the step
 returned, is the result's `structuredContent`, and its text is one line that
@@ -2604,6 +2658,53 @@ Playwright only from the image-installed absolute module path and runs from the
 runtime-agent binary directory, never from project `node_modules`. Actions
 return concrete observed page state, including the final URL and title.
 
+For the image's private Playwright 1.61.1 copy, the installer verifies both
+bundle hashes before making changes. Other versions keep stock behavior.
+In a controller step (`INSTAFY_SHARED_BROWSER_PAGE_ID` set), Playwright
+skips the debug preview string for each element handle and disables message
+compression on the loopback connection to Chromium. Setting `DEBUG` or
+`PWDEBUG` keeps both Playwright defaults. Connections to remote browsers
+keep their compression settings. Website traffic is unaffected.
+
+Snapshots and action results still use Playwright's original element handles.
+When the page describes controls in bulk, it leaves out attributes, policy
+facts and name hints that exactly match their defaults. The controller
+restores the defaults before classifying controls and checking fingerprints.
+Missing policy stays missing. The names of hidden controls and controls beyond
+the list limit still take part in the secret-screen check.
+
+When Chromium describes a selector result as an array of at most 200 elements,
+the controller can read the original handles directly. It counts the handles
+it receives. When every control fits, a snapshot skips ranking and
+checks visibility during description. A missing or larger array description
+triggers a live count.
+The description never determines which controls to include or mask.
+
+When a selector matches more than 200 controls, the private controller can
+inspect Playwright's original array in Chromium's isolated world. It checks
+the same first 5,000 matches and counts any remaining ones as before. Only
+the controls selected for the list need individual element handles. Playwright
+takes those exact nodes from the original array into the page's main world,
+so a reordering during the read cannot redirect an action to a new node.
+The selection and heading index live for one read. Target checks skip unused
+descriptions of omitted controls. Snapshots still read their names.
+
+The regular path handles focused text fields and their suggestion rows,
+scoped cookie settings, custom elements with page-defined properties, and
+documents with a withholding mark or an inconclusive withholding check. The
+mark is on the main-world document and cannot be read from the isolated world.
+Debug mode and stock Playwright also use the regular path.
+
+Tab discovery checks live CDP target IDs until it finds the run's page and
+every tab in its record. If another tab joins the record during discovery,
+the controller repeats the popup check and scans all pages.
+Within a guarded step on the same Playwright page, the controller can use
+the guard's CDP connection for fresh target and document checks. Outside
+the guard the private controller uses Playwright's existing page session for
+two read-only calls, `Target.getTargetInfo` and `Page.getFrameTree`. Stock
+Playwright opens a temporary session for each check. The controller keeps
+no identity answers across approvals, navigations or steps.
+
 A snapshot lists what a person can see. A control or run of text is left out
 when it is not rendered or is transparent, sits under `aria-hidden="true"` or
 `inert`, lies wholly where the page cannot be scrolled to (a closed off-canvas
@@ -2627,7 +2728,10 @@ never took: they ended on a guess, one that a planner gave no route. The same do
 loader id: at the same address, or at one the page wrote into its address
 bar itself (a search that puts its words there and draws its list after). A
 new document is read once it has loaded and settled, one at the same address
-too (a link to the page it is on). The reading compared is what the reading
+too (a link to the page it is on). Between looks, a document load can wake
+the controller early when the loader ID confirms a new document. A temporary
+change to the text on the same page gets the usual settling time.
+The reading compared is what the reading
 itself shows: the text a person can see, by the reading's own rule, so a
 section that slides open, a menu that fades in or a drawer or carousel item
 that moves into view counts; what the fields a person can see hold, never a
@@ -2882,7 +2986,9 @@ and a page's "Sort by" under a search. An option turned off (a list's
 "Searching…" or "No matching stops" row) is none, and the step keeps looking
 past it. It looks for up to 3 seconds when the field says it opens a list (a
 combobox, `aria-autocomplete`, `aria-haspopup`, `aria-expanded`) and 0.6
-seconds otherwise, until the options stop changing. Its `done` names how many
+seconds otherwise, until the options stop changing. Each look checks the
+visible options together in the page, including those in open shadow roots.
+The final reading assigns the indices. Its `done` names how many
 there are and the first four, by the names and indices of the reading it
 answers with: "Typed 7 characters into
 "From". A page's reading never shows typed text. 3 suggestions under "From":
@@ -2941,7 +3047,10 @@ first line asks for that step and link too. A frame's site is an address,
 never page text: it is put in after the text is masked and judged, so a
 random-looking ad server's name
 makes no secret screen. A canvas's label is page text and is masked as the
-rest is. A page with more text than the reading holds is read from
+rest is. A scroll samples the view for comparison only if the page has a
+safe corner for a possible second wheel. It waits for two drawn frames
+before comparing, then rechecks the document and site before that wheel.
+A page with more text than the reading holds is read from
 where it is scrolled to: the text starts at the first line in view after the
 lines scrolled past, and text pinned in view (a fixed or sticky header) moves
 neither, so a skip link or a banner that scrolls away before a pinned header
@@ -3547,7 +3656,9 @@ unless the policy is `"covered"`.
   control the browser, Studio posts `POST browser/host/start` with
   `{"version": 1}`, then polls until the browser is ready, every 500 ms at first
   and less often while it keeps starting (two reads at each of 500 ms, 1 s,
-  then every 2 s; a start it asks for begins again at 500 ms), for at most
+  then every 2 s). When the host answers quickly and is still starting,
+  Studio checks once more halfway through the first one-second pause.
+  A new start request resets the delay to 500 ms. The total wait is capped at
   120 s. A viewer is told to ask a space builder, and a poisoned browser says
   the space's machine must restart first. A state Studio does not know is
   polled like `starting`, and so is a start refused with `machine_stopping` or

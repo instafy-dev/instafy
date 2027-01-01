@@ -177,7 +177,7 @@ RUN mkdir -p packages/runtime-agent/src \
     && printf 'pub fn cargo_chef_placeholder() {}\n' > packages/runtime-agent/src/lib.rs \
     && printf 'fn main() {}\n' > packages/runtime-agent/src/main.rs
 # Cook the dependency graph with the real protobuf build script. The application
-# stage replaces the empty contract and Origin libraries before building binaries.
+# stage replaces the empty contract, Git and Origin libraries before building binaries.
 COPY packages/runtime-contracts/Cargo.toml packages/runtime-contracts/build.rs packages/runtime-contracts/
 RUN mkdir -p packages/runtime-contracts/src && : > packages/runtime-contracts/src/lib.rs
 # openai-proxy-server is only a dev-dependency: cargo resolves its manifest but
@@ -186,7 +186,9 @@ COPY packages/openai-proxy-server/Cargo.toml packages/openai-proxy-server/Cargo.
 RUN mkdir -p packages/openai-proxy-server/src \
     && printf '' > packages/openai-proxy-server/src/lib.rs \
     && printf 'fn main() {}\n' > packages/openai-proxy-server/src/main.rs
-COPY packages/git-service/ packages/git-service/
+# Origin uses the Git policy library with the server binaries disabled.
+COPY packages/git-service/Cargo.toml packages/git-service/
+RUN mkdir -p packages/git-service/src && : > packages/git-service/src/lib.rs
 COPY packages/origin-http-server/Cargo.toml packages/origin-http-server/
 RUN mkdir -p packages/origin-http-server/src && : > packages/origin-http-server/src/lib.rs
 COPY codex/codex-rs/ codex/codex-rs/
@@ -199,8 +201,8 @@ RUN cargo chef prepare --recipe-path /src/recipe.json
 ########################
 # Dependencies builder
 ########################
-# The dependency layer uses placeholders for runtime-agent, runtime-contracts
-# and origin-http-server. Changes to git-service and codex-rs still rebuild it.
+# The dependency layer uses placeholders for runtime-agent, runtime-contracts,
+# git-service and origin-http-server. Changes to codex-rs still rebuild it.
 #
 # Both Rust builders compile into one target/ cache mount with a stable id, so
 # a local daemon keeps every compiled crate across builds, whatever happened to
@@ -272,7 +274,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # cook's layer came from an exported cache and this daemon's mount does not
 # hold that cook (a fresh publisher runner), the mount is first replaced with
 # the cooked copy. The per-commit compiled workspace stays out of every layer.
-# This stage replaces both library stubs and adds the runtime-agent files
+# This stage replaces all three library stubs and adds the runtime-agent files
 # compiled into the image. Tests and README stay out of the agent inputs. The
 # Shared Browser controller embeds the browser-action-policy scripts as source;
 # only their plain *.js files are copied, since the package has no build step.
@@ -282,6 +284,7 @@ ARG BUILD_ARTIFACT_DIR=debug
 ARG TARGETARCH
 WORKDIR /src
 COPY packages/runtime-contracts/src/ packages/runtime-contracts/src/
+COPY packages/git-service/src/ packages/git-service/src/
 COPY packages/origin-http-server/src/ packages/origin-http-server/src/
 COPY packages/runtime-agent/Cargo.toml packages/runtime-agent/Cargo.lock packages/runtime-agent/
 COPY packages/runtime-agent/src/ packages/runtime-agent/src/
@@ -302,6 +305,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
       cp -a /src/cooked-target/. "$target/"; \
     fi; \
     test -s packages/runtime-contracts/src/lib.rs; \
+    test -s packages/git-service/src/lib.rs; \
+    test -s packages/git-service/src/policy.rs; \
     test -s packages/origin-http-server/src/lib.rs; \
     cargo-source-stamps prepare "$target" /src/packages/runtime-agent /src/packages/browser-action-policy /src/packages/runtime-contracts \
       /src/packages/openai-proxy-server /src/packages/git-service /src/packages/origin-http-server /src/codex/codex-rs /src/proto; \
@@ -532,28 +537,14 @@ RUN npm install -g "npm@${NPM_VERSION}" && \
     if [ -n "$unpatched" ]; then echo "unpatched undici copies: $unpatched" >&2; exit 1; fi && \
     rm -rf /root/.npm
 
-# The on-demand browser host (runtime-entrypoint start-browser-host) and its
-# agent tools use their own Node and Playwright, outside the /usr/local tree
-# that workspace tooling (npm -g, version managers) rewrites. The build fails
-# if the copy would resolve Playwright from anywhere else.
-RUN set -eu; \
+# Isolate the browser controller from global npm installs and version managers.
+# Only the image's private Playwright copy defers CLI and MCP initialization.
+RUN --mount=type=bind,source=docker/runtime/install-browser-playwright.cjs,target=/tmp/install-browser-playwright.cjs \
+    set -eu; \
     host_root=/opt/instafy/browser-host; \
-    global_root="$(npm root -g)"; \
-    install -d -m 0755 "${host_root}/bin" "${host_root}/node_modules"; \
+    install -d -m 0755 "${host_root}/bin"; \
     install -m 0755 "$(command -v node)" "${host_root}/bin/node"; \
-    cp -a "${global_root}/playwright" "${host_root}/node_modules/playwright"; \
-    if [ -d "${global_root}/playwright-core" ]; then \
-      cp -a "${global_root}/playwright-core" "${host_root}/node_modules/playwright-core"; \
-    fi; \
-    env -u NODE_PATH "${host_root}/bin/node" -e ' \
-      const path = require("node:path"); \
-      const root = "/opt/instafy/browser-host/node_modules"; \
-      const playwright = require.resolve("playwright", { paths: [root] }); \
-      const core = require.resolve("playwright-core", { paths: [path.dirname(playwright)] }); \
-      for (const resolved of [playwright, core]) { \
-        if (!resolved.startsWith(root + "/")) throw new Error("Playwright resolved outside the browser host: " + resolved); \
-      } \
-      require(playwright);'
+    env -u NODE_PATH "${host_root}/bin/node" /tmp/install-browser-playwright.cjs "$(npm root -g)" "${host_root}/node_modules"
 
 COPY --from=browser-extensions /opt/instafy/extensions /opt/instafy/extensions
 
@@ -836,6 +827,10 @@ RUN set -eu; \
     rathole --version
 
 COPY docker/runtime/entrypoint.sh /usr/local/bin/runtime-entrypoint
+
+# The boot-time browser uses the system Node and the same private Playwright layout.
+RUN --mount=type=bind,source=docker/runtime/install-browser-playwright.cjs,target=/tmp/install-browser-playwright.cjs \
+    env -u NODE_PATH /usr/bin/node /tmp/install-browser-playwright.cjs "$(npm root -g)" /opt/instafy/browser-host/node_modules
 
 RUN chmod +x /usr/local/bin/runtime-entrypoint \
     && global_root="$(npm root -g)" \

@@ -113,6 +113,26 @@ async fn agent_secrets_with_model(
         let (status, body) =
             request_secrets(&app, &token, json!({ "job_id": job_id, "touch": false })).await?;
         anyhow::ensure!(status == StatusCode::OK, "{label}: {status}: {body}");
+        // Old leases must respect the current policy even when the payload
+        // does not yet indicate a managed charge.
+        pool.get()
+            .await?
+            .execute(
+                "insert into project_ai_policies(project_id, allow_managed_ai) values ($1, false)",
+                &[&project_id],
+            )
+            .await?;
+        let (status, next) =
+            request_secrets(&app, &token, json!({ "job_id": job_id, "touch": false })).await?;
+        if job.credential_kind.is_none() && crate::dispatch::dispatch_requires_ai_access(job.intent)
+        {
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(next["code"], crate::project_ai_policy::DISABLED_CODE);
+            assert!(next.get("env").is_none());
+        } else {
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(next["env"], body["env"]);
+        }
         Ok(body["env"].clone())
     }
     .await;

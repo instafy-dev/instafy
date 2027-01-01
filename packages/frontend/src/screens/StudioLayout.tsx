@@ -42,8 +42,6 @@ import { PageTitleInNavigationContext } from "../components/PageTitleContext";
 import { Surface } from "../components/Surface";
 import { Text } from "../components/Text";
 import { DARK_RAIL_SURFACE_CLASS } from "../theme/darkSurfaces";
-import { OctoMark } from "../components/OctoMark";
-import { AttentionBadge } from "../components/AttentionBadge";
 import { ChatsIcon } from "../components/AppIcons";
 import {
   resolvePreferredFilesMobileViewForExplorerOpen,
@@ -72,8 +70,9 @@ import { useNativeBackButtonAction } from "../native/useNativeBackButtonAction";
 import { desktopTitleBarFree } from "../lib/desktopShell";
 import "./studio/StudioContextLayout.css";
 import { StudioSidebar } from "./studio/components/StudioSidebar";
+import { StudioSpaceChats } from "./studio/components/StudioSpaceChats";
+import { MobileChatDock } from "./studio/components/MobileChatDock";
 import { mobileChatPickerSize, StudioRecentChats } from "./studio/components/StudioRecentChats";
-import { unreadUpdatesDescription } from "./studio/homeUpdateLabels";
 import { useRecentChats } from "./studio/useRecentChats";
 import { useSignedInAccounts } from "../auth/useSignedInAccounts";
 import { StudioMobileSidebarOverlay } from "./studio/components/StudioMobileSidebarOverlay";
@@ -172,7 +171,7 @@ import {
 } from "./studio/components/githubImport";
 import { isPersonalOrgName } from "../org/orgNaming";
 import { buildStudioViewportStyle, shouldHideContextWhileTyping } from "./studioViewport";
-import { useStudioViewportState } from "./useStudioViewportState";
+import { KeyboardTurnContext, useStudioViewportState } from "./useStudioViewportState";
 import { writePendingProjectSwitch } from "./pendingProjectSwitch";
 import { controllerBaseUrl, isAccountSwitchingAllowed } from "../services/runtimeController/core";
 import { useAutoDesktopSpeechTunnel } from "../desktop/voiceTunnel/useAutoDesktopSpeechTunnel";
@@ -250,7 +249,7 @@ function StudioLayoutInner() {
   const location = useLocation();
   const [searchRequest, setSearchRequest] = useState<StudioSearchRequest & { key: string } | null>(null);
   const navigate = useNavigate();
-  const { viewportHeightPx, rotating, keyboardOpen, previewKeyboardOpen } = useStudioViewportState({
+  const { viewportHeightPx, rotating, rotationStartPx, keyboardMotion, keyboardOpen, previewKeyboardOpen } = useStudioViewportState({
     trackKeyboard: showTouchBottomDock,
     // A wide landscape phone can already show the view tabs in its header.
     trackPreviewKeyboard: touchLikeInput,
@@ -750,6 +749,12 @@ function StudioLayoutInner() {
     });
   }, [consumeUrlNavigation, runAfterSidebarClose]);
   const navigateToDestination = useStudioNavigation(runStudioNavigation);
+  // On a phone the history or file drawer covers the chat. Dismiss it in
+  // the same history entry as the selection so Back can reopen that page.
+  const prepareChatNavigation = useCallback(() => {
+    requestHistoryPush();
+    if (!isLargeScreen) setLeftDrawer(null);
+  }, [isLargeScreen, requestHistoryPush, setLeftDrawer]);
   // A press on a chat of this space opens it in the press itself (openChat):
   // nothing of the chat on screen stays drawn after it.
   const openChatFromPress = useCallback((destination: Extract<StudioDestination, { kind: "conversation" }>,
@@ -760,11 +765,11 @@ function StudioLayoutInner() {
     // selection loses rapid clicks.
     navigate: navigateToDestination,
     open: (conversationId, openOptions) => runStudioNavigation(() => {
-      requestHistoryPush();
+      prepareChatNavigation();
       openConversationTab(conversationId, openOptions);
     }),
   }, options), [activeProjectId, conversations, conversationsProjectKey, navigateToDestination, openConversationTab,
-    requestHistoryPush, runStudioNavigation]);
+    prepareChatNavigation, runStudioNavigation]);
   useRequestedChatLookup({
     search: location.search,
     ready: remoteConversationHistoryResolved && workspaceRouteScopeReady({
@@ -1155,6 +1160,11 @@ function StudioLayoutInner() {
     }
   }, [dismissRouteOwnedWorkspaceDrawer, routeOwnedMobileWorkspaceDrawer, setMobileSidebarOpen]);
 
+  // Switching lists leaves the chat, draft and browser history in place.
+  const [desktopChatScope, setDesktopChatScope] = useState<"recent" | "space" | null>(null);
+  // The side drawer always follows the current space. Only the bottom sheet switches lists.
+  const [mobileSheetScope, setMobileSheetScope] = useState<"recent" | "space">("recent");
+
   const handleOpenTeam = useCallback((orgKey: string) => {
     navigateToDestination({ kind: "panel", panel: "team", teamId: orgKey });
   }, [navigateToDestination]);
@@ -1166,6 +1176,7 @@ function StudioLayoutInner() {
     } else handleOpenTeam(orgKey);
   }, [activeProjectId, activeProjectOrgKey, handleOpenTeam, navigateToDestination]);
   const handleActivateProject = useCallback((projectId: string, orgKey: string) => {
+    setDesktopChatScope("space");
     const previous = teamReturnRoutes.current.routes.get(orgKey);
     const previousUrl = previous ? new URL(previous, "https://instafy.invalid") : null;
     navigateToDestination(previousUrl?.searchParams.get("projectId") === projectId
@@ -1175,7 +1186,10 @@ function StudioLayoutInner() {
   // Keep the current chat in place while resolving Home. No intermediate
   // dashboard, activity acknowledgement or extra Back entry.
   const handleOpenHome = useCallback(() => {
-    runStudioNavigation(() => setHomeRequest(request => request + 1));
+    runStudioNavigation(() => {
+      setDesktopChatScope("space");
+      setHomeRequest(request => request + 1);
+    });
   }, [runStudioNavigation]);
   const openActivity = useCallback((replace = false) => {
     navigateToDestination({ kind: "panel", panel: "home", homeView: "activity", teamId: homeContext ? null : navigationScope.orgKey }, { replace });
@@ -1192,13 +1206,15 @@ function StudioLayoutInner() {
     else handleOpenTeam(navigationScope.orgKey);
   }, [consumeUrlNavigation, handleOpenHome, handleOpenTeam, homeContext, studioHistory, navigationScope.orgKey]);
 
-  const handleOpenChatNavigation = useCallback(() => {
+  const handleOpenChatNavigation = useCallback((scope: "recent" | "space" = "recent") => {
     if (isLargeScreen) {
+      setDesktopChatScope(scope);
       setSidebarCollapsed(false);
       return;
     }
     // The composer opens the same navigation state from the bottom on both
     // touch devices and narrow browser windows, preserving the destination below.
+    setMobileSheetScope(scope);
     mobileSidebarNavigation.openView("sidebar", "bottom");
   }, [isLargeScreen, mobileSidebarNavigation, setSidebarCollapsed]);
   const mobileBottomNavigation = mobileSidebarOpen && mobileSidebarNavigation.presentation === "bottom";
@@ -1235,11 +1251,9 @@ function StudioLayoutInner() {
   useSpaceAutoName();
 
   const prepareNewChat = useCallback(() => {
-    requestHistoryPush();
-    if (!isLargeScreen) {
-      setLeftDrawer(null);
-    }
-  }, [isLargeScreen, requestHistoryPush, setLeftDrawer]);
+    setDesktopChatScope("space");
+    prepareChatNavigation();
+  }, [prepareChatNavigation]);
   const createFreshConversation = useStartNewChat({
     activeProjectId,
     beforeOpen: prepareNewChat,
@@ -1550,23 +1564,42 @@ function StudioLayoutInner() {
   });
   const hasUnreadChats = recentFeed.chats.some(chat => chat.unread) ||
     organizationTabActions.tabs.some(tab => Boolean(tab.badge));
+  const mobileChatVisible = !isLargeScreen && !leftDrawer && activeWorkspaceTabKind === "conversation" &&
+    visibleConversationLocalId === activeConversationId;
   const mobileChatPicker = {
     tabs: organizationTabActions.tabs,
     activeId: organizationTabActions.activeId,
     onSelect: (id: string) => {
-      if (id === organizationTabActions.activeId) handleMobileSidebarOpenChange(false);
+      if (mobileChatVisible && id === organizationTabActions.activeId) handleMobileSidebarOpenChange(false);
       else organizationTabActions.onSelect(id);
     },
   };
-  // Home already lists this login's recent chats. Retain the shared column
-  // there only when it also provides a way into another account.
-  const homeShortcuts = isLargeScreen && sidebarActivePanel === "home" && !sidebarCollapsed && signedIn.length > 1;
-  const recentChats = canListChats && (!isLargeScreen || sidebarActivePanel !== "home" || homeShortcuts) ? (
-    <StudioRecentChats key={currentUserId} userId={currentUserId} feed={recentFeed} mobile={!isLargeScreen}
+  const spaceAvailable = activeProjectId && canUseCurrentSpace && navigationScope.orgKey === activeProjectOrgKey && !globalNavigationContext;
+  // Activity already shows this login's recents. Allow the rail to reveal
+  // cross-account shortcuts without exposing the space behind Activity.
+  const homeShortcuts = isLargeScreen && globalNavigationContext && canListChats && !sidebarCollapsed &&
+    (desktopChatScope === "recent" || (desktopChatScope === null && signedIn.length > 1));
+  const recentActive = isLargeScreen && globalNavigationContext ? homeShortcuts
+    : !spaceAvailable || (isLargeScreen ? desktopChatScope !== "space" : mobileBottomNavigation && mobileSheetScope === "recent");
+  let chatList: ReactNode = null;
+  if (recentActive && canListChats) {
+    chatList = <StudioRecentChats key={currentUserId} userId={currentUserId} feed={recentFeed} mobile={!isLargeScreen}
       activeProjectId={activeProjectId} visibleConversationId={visibleConversationControllerId}
-      picker={mobileBottomNavigation && !isLargeScreen ? mobileChatPicker : undefined}
-      onOpen={destination => openChatFromPress(destination, { restoreWorkspace: false })} />
-  ) : null;
+      activeSpace={isLargeScreen && spaceAvailable && conversationsProjectKey === activeProjectId
+        ? { conversations, tabs: organizationTabActions.tabs } : undefined}
+      picker={mobileBottomNavigation ? mobileChatPicker : undefined}
+      onOpen={destination => openChatFromPress(destination, { restoreWorkspace: false })} />;
+  } else if (!recentActive && spaceAvailable && (canListChats || !isLargeScreen)) {
+    chatList = <StudioSpaceChats key={JSON.stringify([currentUserId, activeProjectId])} userId={currentUserId} projectId={activeProjectId}
+      recent={recentFeed.chats} tabs={organizationTabActions.tabs}
+      onOpen={conversationId => {
+        if (mobileChatVisible && conversationId === activeConversationId) {
+          handleMobileSidebarOpenChange(false);
+        } else {
+          openChatFromPress({ kind: "conversation", projectId: activeProjectId, conversationId }, { restoreWorkspace: true });
+        }
+      }} />;
+  }
   const desktopPaneHeaderTarget = isLargeScreen && !sidebarCollapsed && !globalNavigationContext
     ? desktopDrawerHeaderTarget : null;
 
@@ -1746,6 +1779,7 @@ function StudioLayoutInner() {
     visitKey: getStudioVisitKey(location),
     history: studioHistory,
     onOpenPicker: handleToggleSidebar,
+    onOpenRecent: canListChats ? handleOpenChatNavigation : undefined,
     onSwitchSpace: () => openMobileContextDirectory(homeContext ? "teams-and-spaces" : "spaces"),
   } : undefined;
   const hideMobileContextWhileTyping = shouldHideContextWhileTyping({
@@ -1906,7 +1940,9 @@ function StudioLayoutInner() {
     <ControllerNoticeActionsProvider value={controllerNoticeActionsValue}>
       <div
         className="studio-context-layout relative flex h-screen min-h-screen overflow-hidden bg-slate-50 dark:bg-[var(--color-studio-dark-canvas)]"
-        data-rotating={rotating}
+        data-keyboard-open={keyboardOpen || undefined}
+        data-keyboard-moving={keyboardMotion}
+        data-rotating={rotationStartPx ? (rotating ? "keyboard" : "return") : rotating}
         data-native-ios={Capacitor.getPlatform() === "ios" || undefined}
         data-preview-keyboard={previewKeyboardOpen ? (shortPreview ? "short" : "open") : undefined}
         data-preview-field-only={previewFieldOnly || undefined}
@@ -1917,6 +1953,7 @@ function StudioLayoutInner() {
         data-titlebar-free={desktopTitleBarFree()}
         style={{
           ...viewportHeightStyle,
+          ...(rotationStartPx && { "--studio-rotation-start": `${rotationStartPx}px` }),
           paddingLeft: "var(--instafy-safe-area-inset-left)",
           paddingRight: "var(--instafy-safe-area-inset-right)",
           ...({ "--studio-context-top": desktopTitleBarFree() ? "0px" : "var(--instafy-safe-area-inset-top)", } as React.CSSProperties),
@@ -2016,7 +2053,12 @@ function StudioLayoutInner() {
                     {context.space}
                   </div>}
                 onNavigationHeaderAction={() => search.closeSearch(false)}
-                recentChats={recentChats}
+                chatList={chatList}
+                recentActive={recentActive && !sidebarCollapsed}
+                onToggleRecent={canListChats ? () => {
+                  setDesktopChatScope(sidebarCollapsed || !recentActive ? "recent" : "space");
+                  if (sidebarCollapsed) setSidebarCollapsed(false);
+                } : undefined}
                 items={sidebarItems}
                 moreItems={sidebarMoreItems}
                 activePanel={sidebarActivePanel}
@@ -2130,7 +2172,7 @@ function StudioLayoutInner() {
                     : "flex flex-1 min-h-0 min-w-0 flex-col gap-3 overflow-hidden"
                 }
               >
-                {workspaceSurface}
+                <KeyboardTurnContext.Provider value={!!rotationStartPx}>{workspaceSurface}</KeyboardTurnContext.Provider>
               </div>
               {isChatSurfaceVisible && participantsDrawerOpen ? (
                 <ParticipantsDrawer
@@ -2147,35 +2189,31 @@ function StudioLayoutInner() {
             </div>
           </div>
 
-          {!search.open && !isLargeScreen && (mobileSidebarOpen || routeOwnedMobileWorkspaceDrawer) ? (
-            <StudioMobileSidebarOverlay presentation={mobileBottomNavigation ? "bottom" : "side"}
-              pickerSize={mobileBottomNavigation && recentChats
+          {!search.open && !isLargeScreen ? (
+            <StudioMobileSidebarOverlay isOpen={mobileSidebarOpen || routeOwnedMobileWorkspaceDrawer}
+              presentation={mobileBottomNavigation ? "bottom" : "side"}
+              pickerSize={mobileBottomNavigation && recentActive && chatList
                 ? mobileChatPickerSize({ userId: currentUserId, feed: recentFeed, picker: mobileChatPicker })
                 : undefined}
               showCloseFooter={mobileSidebarNavigation.view !== "sidebar"}
               onClose={() => handleMobileSidebarOpenChange(false)}
-              contextBar={<div className="studio-mobile-context-header studio-context-mobile-picker"
-                data-position={mobileBottomNavigation ? "bottom" : "top"}
-                hidden={leftDrawer === "workspaces" || mobileSidebarNavigation.view !== "sidebar"}
-                inert={leftDrawer === "workspaces" || mobileSidebarNavigation.view !== "sidebar" || undefined}
-                aria-hidden={leftDrawer === "workspaces" || mobileSidebarNavigation.view !== "sidebar" || undefined}>
-                {!mobileBottomNavigation ? <IconButton variant="ghost" onPress={() => handleMobileSidebarOpenChange(false)}
-                  aria-label="Close navigation" title="Close navigation" aria-expanded="true"
-                  data-testid={conversationWorkspace ? "mobile-navigation-close" : "sidebar-drawer-toggle"} className="!min-h-12 !min-w-12 shrink-0">
-                  <SidebarCollapse className="h-[18px] w-[18px]" aria-hidden="true" />
-                </IconButton> : <Button variant="ghost" size="sm" onPress={handleOpenHome}
-                  aria-label={homeAttentionCount ? `Open Home chat, ${unreadUpdatesDescription(homeAttentionCount)} across teams` : "Open Home chat"}
-                  aria-current={contextHomeActive ? "page" : undefined} data-testid="mobile-navigation-home"
-                  className="!min-h-12 shrink-0 !gap-1.5 !px-2 !text-[13px]">
-                  <span className="relative" aria-hidden="true">
-                    <OctoMark className="h-6 w-6 text-brand-ink dark:text-brand-paper" />
-                    <AttentionBadge count={homeAttentionCount} aria-hidden className="absolute -right-2 -top-2" />
-                  </span>
-                  Home
-                </Button>}
-                <div ref={setMobileContextTarget} className="min-w-0 flex-1" />
-                <IconButton variant="ghost" aria-label="Search" title="Search" onPress={search.openSearch} data-testid="mobile-navigation-sheet-search" className="!min-h-12 !min-w-11 shrink-0"><Search className="h-[18px] w-[18px]" aria-hidden="true" /></IconButton>
-              </div>}>
+              contextBar={mobileSidebarNavigation.view !== "sidebar" || leftDrawer === "workspaces" ? null : mobileBottomNavigation ?
+                <div className="shrink-0 px-2 pb-1">
+                  <MobileChatDock active={recentActive ? "recent" : "space"} hasUnreadChats={hasUnreadChats}
+                    onOpenHome={handleOpenHome} onOpenChatNavigation={scope => {
+                      if (scope === (recentActive ? "recent" : "space")) handleMobileSidebarOpenChange(false);
+                      else setMobileSheetScope(scope);
+                    }} />
+                </div> :
+                <div className="studio-mobile-context-header">
+                  <IconButton variant="ghost" onPress={() => handleMobileSidebarOpenChange(false)}
+                    aria-label="Close navigation" title="Close navigation" aria-expanded="true"
+                    data-testid={conversationWorkspace ? "mobile-navigation-close" : "sidebar-drawer-toggle"} className="!min-h-12 !min-w-12 shrink-0">
+                    <SidebarCollapse className="h-[18px] w-[18px]" aria-hidden="true" />
+                  </IconButton>
+                  <div ref={setMobileContextTarget} className="min-w-0 flex-1" />
+                  <IconButton variant="ghost" aria-label="Search" title="Search" onPress={search.openSearch} data-testid="mobile-navigation-sheet-search" className="!min-h-12 !min-w-11 shrink-0"><Search className="h-[18px] w-[18px]" aria-hidden="true" /></IconButton>
+                </div>}>
               <StudioSidebar
                 navigationPresentation="path"
                 workspaceSwitcherInitialMode={mobilePickerMode}
@@ -2184,8 +2222,10 @@ function StudioLayoutInner() {
                 navigationHeaderPortalTarget={mobileContextTarget}
                 mobileOverlay
                 mobileSheet={mobileBottomNavigation}
-                recentChats={recentChats}
-                mobileSheetContent={mobileBottomNavigation ? recentChats ??
+                chatList={chatList}
+                recentActive={recentActive}
+                onSheetSearch={search.openSearch}
+                mobileSheetContent={mobileBottomNavigation ? chatList ??
                   <OpenChatList {...mobileChatPicker}
                     spaceName={activeProjectName ?? "this space"} testIdPrefix="mobile-navigation-chat"
                   /> : undefined}

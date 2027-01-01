@@ -4123,3 +4123,133 @@ async fn verify_failed_link(case: &SupportAutomation) -> anyhow::Result<()> {
 mod destination;
 #[path = "support_proposal_tests.rs"]
 mod proposal;
+
+#[cfg(unix)]
+#[tokio::test]
+async fn invitation_is_private_optional_and_never_arms_the_route() -> anyhow::Result<()> {
+    use crate::bug_reports::InvitationSocket;
+    with_fixture("support-invitation", async |case| {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("bridge.sock");
+        let app = case
+            .app
+            .clone()
+            .layer(axum::Extension(InvitationSocket(path.clone().into())));
+        let source = case.source_space().await?;
+        let availability = async |app: &axum::Router,
+                                  id: Uuid,
+                                  token: &str,
+                                  project: Option<Uuid>|
+               -> anyhow::Result<Value> {
+            let mut url = format!("/support/automation-availability?expectedUserId={id}");
+            if let Some(project) = project {
+                url.push_str(&format!("&projectId={project}"));
+            }
+            let (status, body) =
+                automation_json_request(app, "GET", &url, token, Value::Null).await?;
+            assert_eq!(status, StatusCode::OK);
+            Ok(body)
+        };
+        let reporter = async |project| {
+            availability(&app, case.reporter_id, &case.reporter_token, project).await
+        };
+        let unavailable = json!({"available": false});
+        let invited = json!({"available": false, "invitationAvailable": true});
+        case.set_status("paused").await?;
+        sql(
+            &case.pool,
+            "update support_automation_routes set enabled=false where id=$1",
+            &[&case.route_id],
+        )
+        .await?;
+        let credential = case.pin_for_shared_steps().await?;
+        assert_eq!(reporter(None).await?, unavailable);
+        std::fs::write(&path, b"inert")?;
+        assert_eq!(reporter(None).await?, unavailable);
+        std::fs::remove_file(&path)?;
+        let _socket = std::os::unix::net::UnixListener::bind(&path)?;
+        assert_eq!(
+            availability(&case.app, case.reporter_id, &case.reporter_token, None).await?,
+            unavailable
+        );
+        assert_eq!(reporter(None).await?, invited);
+        assert_eq!(reporter(Some(source)).await?, unavailable);
+        case.set_all_sources(true).await?;
+        assert_eq!(reporter(Some(source)).await?, invited);
+        assert_eq!(reporter(Some(case.project_id)).await?, unavailable);
+        assert_eq!(
+            availability(&app, case.owner_id, &case.owner_token, None).await?,
+            unavailable
+        );
+        assert_eq!(
+            availability(&app, case.operator_id, &case.operator_token, None).await?,
+            unavailable
+        );
+        sql(
+            &case.pool,
+            "insert into conversation_participants (conversation_id,user_id,role,added_by)
+             values ($1,$2,'member',$3)",
+            &[&case.conversation_id, &case.operator_id, &case.owner_id],
+        )
+        .await?;
+        assert_eq!(reporter(None).await?, unavailable);
+        sql(
+            &case.pool,
+            "delete from conversation_participants where conversation_id=$1 and user_id=$2",
+            &[&case.conversation_id, &case.operator_id],
+        )
+        .await?;
+        let original: Value = sql_one(
+            &case.pool,
+            "select metadata from automations where id=$1",
+            &[&case.automation_id],
+        )
+        .await?;
+        for (key, wrong) in [
+            ("reporterId", json!(case.owner_id)),
+            ("schemaVersion", json!(2)),
+            ("other", json!(true)),
+            ("oneSubmissionSha256", json!("bad")),
+            ("oneSubmissionSha256", json!("A".repeat(64))),
+            ("credentialId", json!(Uuid::new_v4())),
+        ] {
+            let mut changed = original.clone();
+            changed["supportSubscription"][key] = wrong;
+            sql(
+                &case.pool,
+                "update automations set metadata=$2 where id=$1",
+                &[&case.automation_id, &changed],
+            )
+            .await?;
+            assert_eq!(reporter(None).await?, unavailable, "{key}");
+        }
+        sql(
+            &case.pool,
+            "update automations set metadata=$2 where id=$1",
+            &[&case.automation_id, &original],
+        )
+        .await?;
+        case.set_status("active").await?;
+        assert_eq!(reporter(None).await?, unavailable);
+        case.set_status("paused").await?;
+        assert_eq!(reporter(None).await?, invited);
+        sql(
+            &case.pool,
+            "update user_credentials set revoked_at=now() where id=$1",
+            &[&credential],
+        )
+        .await?;
+        assert_eq!(reporter(None).await?, unavailable);
+        sql(
+            &case.pool,
+            "update support_automation_routes set enabled=true where id=$1",
+            &[&case.route_id],
+        )
+        .await?;
+        assert_eq!(reporter(None).await?, json!({"available": true}));
+        assert_eq!(case.event_count().await?, 0);
+        assert_eq!(case.jobs().await?, 0);
+        Ok(())
+    })
+    .await
+}

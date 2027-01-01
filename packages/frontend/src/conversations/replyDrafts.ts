@@ -295,9 +295,12 @@ function useDisplayedDrafts(conversationId: string | null, drafts: ReplyDraft[])
       // Finish the earlier text on time without flushing a new burst on its deadline.
       // A list can fill several screens with very few characters.
       const large = remaining >= 1024 || draft.text.slice(before.length).split("\n", LARGE_REPLY_STEPS).length === LARGE_REPLY_STEPS;
+      // Spread multi-page updates over more frames instead of flashing a
+      // paragraph per tick. The saved reply still takes over immediately.
+      const steps = large ? Math.min(48, Math.max(LARGE_REPLY_STEPS, Math.ceil(remaining / 160))) : 5;
       const latest = prior?.latest && prior.seq === draft.seq && prior.attempt === draft.attempt
         ? prior.latest
-        : { length: draft.text.length, deadline: draft.updatedAt + DRAFT_STEP_MS * (large ? LARGE_REPLY_STEPS : 5) };
+        : { length: draft.text.length, deadline: draft.updatedAt + DRAFT_STEP_MS * steps };
       const due = prior?.due ?? latest;
       const step = ({ length, deadline }: DraftBurst) =>
         Math.ceil((length - before.length) / Math.max(1, Math.ceil((deadline - now) / DRAFT_STEP_MS)));

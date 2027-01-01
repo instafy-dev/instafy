@@ -134,6 +134,32 @@ test.describe("Mobile sidebar drawer", () => {
     await expect(page.getByTestId("mobile-sidebar-overlay")).toHaveCount(0);
   });
 
+  test("selecting the current chat from either list uncovers it and Back restores Chats", async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await emulateTouchFirst(page);
+    await prepareStudio(page, { waitForHostedRuntime: false });
+
+    const input = page.getByTestId("chat-input");
+    await input.fill("Keep this draft");
+    await openChats(page);
+    const history = page.getByTestId("conversation-history-panel");
+    for (const list of ["recent", "space"]) {
+      if (list === "recent") {
+        await history.getByTestId("mobile-header-more").click();
+        await page.getByTestId("mobile-header-recent").click();
+      } else {
+        await history.getByTestId("mobile-header-picker").click();
+      }
+      await page.getByTestId(`sidebar-${list}-chats`).locator('button[aria-current="page"]').click();
+      await expect(page.getByTestId("mobile-sidebar-overlay")).toBeHidden();
+      await expect(history).toBeHidden();
+      await expect(input).toHaveText("Keep this draft");
+      await page.goBack();
+      await expect(history).toBeVisible();
+    }
+  });
+
   test("keeps Activity distinct from chat Back on mobile", async ({ page }) => {
     test.setTimeout(120_000);
     page.setDefaultTimeout(60_000);
@@ -175,6 +201,17 @@ test.describe("Mobile sidebar drawer", () => {
     await page.getByTestId("chat-composer-navigation-button").click();
     await expect(page.getByTestId("mobile-navigation-home")).toBeVisible();
     await expect(page.getByTestId("sidebar-recent-chats")).toBeAttached();
+    const sheetVisit = await page.evaluate(() => history.length);
+    await page.getByTestId("mobile-sheet-dock-space").click();
+    await expect(page.getByTestId("sidebar-space-chats")).toBeVisible();
+    await expect(page.getByTestId("sidebar-space-button")).toBeVisible();
+    await page.getByTestId("mobile-sheet-dock-recent").click();
+    await expect(page.getByTestId("sidebar-recent-chats")).toBeVisible();
+    expect(await page.evaluate(() => history.length)).toBe(sheetVisit);
+    await page.goBack();
+    await expect(page.getByTestId("mobile-sidebar-overlay")).toBeHidden();
+    await page.goForward();
+    await expect(page.getByTestId("sidebar-recent-chats")).toBeVisible();
     await page.getByTestId("mobile-navigation-chat-browse").click();
     await expect(page.getByTestId("conversation-history-panel")).toBeVisible();
     await expect(page.getByTestId("mobile-bottom-dock")).toHaveCount(0);
@@ -561,7 +598,7 @@ test.describe("Mobile sidebar drawer", () => {
     await expect(notice).toBeVisible();
   });
 
-  test("keeps space tools below recents in a short mobile navigation drawer", async ({ page }) => {
+  test("keeps space chats above stacked tools in a short mobile drawer", async ({ page }) => {
     test.setTimeout(120_000);
     page.setDefaultTimeout(60_000);
     await page.setViewportSize({ width: 390, height: 500 });
@@ -569,13 +606,28 @@ test.describe("Mobile sidebar drawer", () => {
 
     await prepareStudio(page, { waitForHostedRuntime: false });
 
+    await page.getByTestId("chat-composer-navigation-button").click();
+    await expect(page.getByTestId("sidebar-recent-chats")).toBeVisible();
+    await page.goBack();
+    await expect(page.getByTestId("mobile-sidebar-overlay")).toBeHidden();
+
     await openTouchSidebar(page);
     await expect(page.getByTestId("mobile-sidebar-overlay")).toBeVisible();
 
-    await expect(page.getByTestId("sidebar-nav-history")).toBeVisible();
-    await expect(page.getByTestId("sidebar-recent-chats")).toBeAttached();
-    await expect(page.getByTestId("sidebar-work-tools").getByTestId("sidebar-nav-automations")).toBeVisible();
-    await expect(page.getByTestId("sidebar-nav-more")).toBeVisible();
+    await expect(page.getByTestId("sidebar-nav-history")).toHaveText("Chats");
+    await expect(page.getByTestId("sidebar-space-chats")).toBeAttached();
+    await expect(page.getByTestId("sidebar-home-button")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-recent-button")).toHaveCount(0);
+    const tools = page.getByTestId("sidebar-work-tools").getByRole("button");
+    await expect(tools).toHaveCount(4);
+    const rows = await tools.evaluateAll(buttons => buttons.map(button => {
+      const { top, bottom, height } = button.getBoundingClientRect();
+      return { top, bottom, height };
+    }));
+    for (const [index, row] of rows.entries()) {
+      expect(row.height).toBeGreaterThanOrEqual(44);
+      if (index > 0) expect(row.top).toBeGreaterThanOrEqual(rows[index - 1].bottom);
+    }
     await page.getByTestId("sidebar-nav-more").click();
     await expect(page.getByTestId("sidebar-more-menu").getByTestId("sidebar-more-item-extensions")).toBeVisible();
     await expect(page.getByTestId("sidebar-more-menu").getByTestId("sidebar-more-item-skills")).toBeVisible();

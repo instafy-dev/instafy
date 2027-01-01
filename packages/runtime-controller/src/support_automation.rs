@@ -4,19 +4,43 @@ use tokio_postgres::Transaction;
 
 type ApiResult<T> = Result<T, (StatusCode, Json<ApiError>)>;
 
-// Availability exposes only a boolean. Recheck the exact destination when
-// saving explicit consent, including a paused route with a pending queue.
-pub(crate) const REPRODUCTION_ROUTE: &str = "select r.id from support_automation_routes r
+// Keep the reporter, source, destination and conversation restrictions identical.
+// Only enabled routes may receive a report with explicit consent.
+macro_rules! private_route {
+    ($condition:literal) => {
+        concat!("select r.id from support_automation_routes r
        join automations a on a.id=r.automation_id and a.user_id=r.owner_id
             and a.project_id=r.project_id and a.conversation_id=r.conversation_id
        join conversations c on c.id=r.conversation_id and c.project_id=r.project_id
             and c.created_by=r.owner_id and c.visibility='private' and c.thread_kind='automation'
             and c.parent_conversation_id is null and coalesce(c.root_conversation_id,c.id)=c.id
-      where r.enabled and r.reporter_id=$1 and r.project_id is distinct from $2
+      where ", $condition, " and r.reporter_id=$1 and r.project_id is distinct from $2
         and (r.all_source_projects or r.source_project_id is not distinct from $2)
         and a.status in ('active','paused') and a.mode='prompt' and a.result_visibility='private'
         and (select count(*)=1 and bool_and(p.user_id=r.owner_id and p.role='owner')
-               from conversation_participants p where p.conversation_id=c.id)";
+               from conversation_participants p where p.conversation_id=c.id)")
+    };
+}
+
+pub(crate) const REPRODUCTION_ROUTE: &str = private_route!("r.enabled");
+
+// Offer a connection only for the unused, disabled single-submission route.
+// An ordinary paused automation or ongoing enrollment cannot advertise it.
+#[cfg(unix)]
+pub(crate) const INVITATION_ROUTE: &str = private_route!(
+    "not r.enabled and r.retired_at is null and r.reporter_id<>r.owner_id
+        and a.status='paused' and a.last_run_at is null and a.locked_until is null
+        and not exists (select from support_automation_events e where e.route_id=r.id)
+        and a.metadata#>>'{supportSubscription,oneSubmissionSha256}' ~ '^[0-9a-f]{64}$'
+        and a.metadata#>>'{supportSubscription,oneSubmissionSha256}'<>repeat('0',64)
+        and exists (
+            select from user_credentials login
+             where login.user_id=r.owner_id and login.kind='codex_auth_json'
+               and login.is_default and login.revoked_at is null
+               and a.metadata->'supportSubscription'=jsonb_build_object(
+                    'schemaVersion',1,'credentialId',login.id,'reporterId',r.reporter_id,
+                    'oneSubmissionSha256',a.metadata#>>'{supportSubscription,oneSubmissionSha256}'))"
+);
 
 pub(crate) async fn share_reproduction(
     transaction: &Transaction<'_>,

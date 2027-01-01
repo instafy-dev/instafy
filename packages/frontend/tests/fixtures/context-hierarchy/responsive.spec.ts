@@ -27,14 +27,15 @@ async function expectReadableNarrowHistory(page: Page) {
     const metadata = await row
       .getByTestId("source-control-history-metadata")
       .boundingBox();
-    const toggle = await row
+    const chevron = await row
       .getByTestId("source-control-history-toggle")
+      .locator("svg")
       .boundingBox();
     expect(review).not.toBeNull();
     expect(title).not.toBeNull();
     expect(metadata).not.toBeNull();
-    expect(toggle).not.toBeNull();
-    if (!review || !title || !metadata || !toggle)
+    expect(chevron).not.toBeNull();
+    if (!review || !title || !metadata || !chevron)
       throw new Error("Missing History row geometry");
     // Metadata must not squeeze the version title to an unreadable sliver.
     expect(title.width).toBeGreaterThan(150);
@@ -46,8 +47,8 @@ async function expectReadableNarrowHistory(page: Page) {
     expect(metadata.x + metadata.width).toBeLessThanOrEqual(
       review.x + review.width + 1,
     );
-    expect(toggle.x).toBeGreaterThanOrEqual(review.x + review.width - 1);
-    expect(toggle.x + toggle.width).toBeLessThanOrEqual(
+    expect(chevron.x).toBeGreaterThanOrEqual(review.x + review.width - 1);
+    expect(chevron.x + chevron.width).toBeLessThanOrEqual(
       page.viewportSize()!.width,
     );
   }
@@ -114,7 +115,8 @@ for (const theme of ["light", "dark"]) {
           document.body.setAttribute("data-review-requested", "true"),
         ),
       );
-      await toggle.click();
+      await expect(row.getByRole("button")).toHaveCount(1);
+      await row.getByTestId("source-control-history-summary").click();
       await expect(toggle).toHaveAttribute("aria-expanded", "true");
       await expect(
         row.getByTestId("source-control-history-short-commit"),
@@ -123,14 +125,25 @@ for (const theme of ["light", "dark"]) {
         "data-review-requested",
         "true",
       );
-      await toggle.click();
+      await toggle.locator("svg").click();
       await expect(toggle).toHaveAttribute("aria-expanded", "false");
-      await row.getByTestId("source-control-history-review").click();
+      await toggle.press("Enter");
+      await expect(toggle).toHaveAttribute("aria-expanded", "true");
+      await expect(toggle).toBeFocused();
+      await toggle.press("Space");
+      await expect(toggle).toHaveAttribute("aria-expanded", "false");
+      await row.getByTestId("source-control-history-metadata").click();
+      await expect(toggle).toHaveAttribute("aria-expanded", "true");
+      await expect(page.locator("body")).not.toHaveAttribute(
+        "data-review-requested",
+        "true",
+      );
+      await row.getByRole("button", { name: "Review version" }).click();
       await expect(page.locator("body")).toHaveAttribute(
         "data-review-requested",
         "true",
       );
-      await expect(toggle).toHaveAttribute("aria-expanded", "false");
+      await expect(toggle).toHaveAttribute("aria-expanded", "true");
     });
   }
   test(`space picker, search, collapse and Home preserve local navigation in ${theme}`, async ({

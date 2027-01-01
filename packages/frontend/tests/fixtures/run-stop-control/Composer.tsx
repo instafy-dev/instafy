@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { MobileChatDock } from "../../../src/screens/studio/components/MobileChatDock";
 import { ChatComposerSurface } from "../../../src/screens/studio/components/ChatComposerSurface";
 import { ChatMessageAvatar } from "../../../src/screens/studio/components/ChatMessageAvatar";
 import { ChatTypingRows } from "../../../src/screens/studio/components/ChatTypingRows";
@@ -22,7 +23,11 @@ const baselineActionAppearance = {
 const reviewImageBytes = Uint8Array.from(atob(reviewImageUrl.split(",")[1]), character => character.charCodeAt(0));
 
 /** The real composer and Lexical editor; only submission and peripheral panes are inert. */
-export function Composer({ controller, overlayProps, belowWebPage, draftState, replyContext, readOnly, recording, viewNavigation, artifactPicker, queueReview, utilityReview, attachmentCount, attachmentSending = false, fullPage = false, newTab = false, stashMessages, composerActions, scrollbarInset, accessNotice, accessChecking, chatInputOverrides }: { controller: ChatRunStopController; overlayProps?: Pick<Parameters<typeof ChatComposerSurface>[0], "composerOverlayRef" | "onCompactLayoutChange">; belowWebPage?: boolean; draftState?: [string, (value: string) => void]; replyContext?: (draft: string, change: (text: string) => void) => ReactNode; readOnly: boolean; recording: boolean; viewNavigation?: ReactNode; artifactPicker?: Parameters<typeof ChatComposerSurface>[0]["artifactPicker"]; queueReview?: { count: number; initialDraft?: string; withStash?: boolean }; utilityReview?: { goalStatus: "active" | "paused" | "blocked" }; attachmentCount?: number; attachmentSending?: boolean; fullPage?: boolean; newTab?: boolean; stashMessages?: string[]; composerActions?: Partial<Parameters<typeof ChatComposerSurface>[0]["composerActionMenuProps"]>; scrollbarInset?: number; accessNotice?: string; accessChecking?: boolean; chatInputOverrides?: Partial<Parameters<typeof ChatComposerSurface>[0]["chatInputProps"]> }) {
+type SurfaceProps = Parameters<typeof ChatComposerSurface>[0];
+type FixtureOverlayProps = Pick<SurfaceProps, "composerOverlayRef" | "onCompactLayoutChange"> &
+  Partial<Pick<SurfaceProps, "nativeKeyboardOpen" | "chatDockMode" | "panelOwnsSafeArea" | "touchLikeInput" | "showVoicePrimaryAction" | "mobileChatDock">>;
+
+export function Composer({ controller, overlayProps, belowWebPage, draftState, replyContext, readOnly, recording, viewNavigation, artifactPicker, queueReview, utilityReview, attachmentCount, attachmentSending = false, fullPage = false, newTab = false, stashMessages, composerActions, scrollbarInset, accessNotice, accessChecking, chatInputOverrides }: { controller: ChatRunStopController; overlayProps?: FixtureOverlayProps; belowWebPage?: boolean; draftState?: [string, (value: string) => void]; replyContext?: (draft: string, change: (text: string) => void) => ReactNode; readOnly: boolean; recording: boolean; viewNavigation?: ReactNode; artifactPicker?: Parameters<typeof ChatComposerSurface>[0]["artifactPicker"]; queueReview?: { count: number; initialDraft?: string; withStash?: boolean }; utilityReview?: { goalStatus: "active" | "paused" | "blocked" }; attachmentCount?: number; attachmentSending?: boolean; fullPage?: boolean; newTab?: boolean; stashMessages?: string[]; composerActions?: Partial<Parameters<typeof ChatComposerSurface>[0]["composerActionMenuProps"]>; scrollbarInset?: number; accessNotice?: string; accessChecking?: boolean; chatInputOverrides?: Partial<Parameters<typeof ChatComposerSurface>[0]["chatInputProps"]> }) {
   const overlay = useRef<HTMLDivElement>(null);
   const input = useRef<ChatInputHandle>(null);
   const image = useRef<HTMLInputElement>(null);
@@ -121,7 +126,7 @@ export function Composer({ controller, overlayProps, belowWebPage, draftState, r
           recipient, onToggle: noop, onToggleHold: () => setPaused(value => !value),
         }}
         accessNotice={accessNotice} accessChecking={accessChecking}
-        {...(overlayProps ?? { composerOverlayRef: overlay })} {...{scrollbarInset}} belowWebPage={belowWebPage} composerAutoHidden={false} compactBrowserViewport={matchMedia("(max-width: 639px)").matches}
+        {...{scrollbarInset}} belowWebPage={belowWebPage} composerAutoHidden={false} compactBrowserViewport={matchMedia("(max-width: 639px)").matches}
         viewNavigation={viewNavigation} artifactPicker={artifactPicker} touchLikeInput={Boolean(viewNavigation)}
         pendingNewTab={newTabPending ? { onCancel: () => setNewTabPending(false) } : null}
         onSubmit={event => { event.preventDefault(); send(); }}
@@ -137,7 +142,7 @@ export function Composer({ controller, overlayProps, belowWebPage, draftState, r
           tone: goalStatus === "blocked" ? "blocked" : goalStatus === "paused" ? "paused" : "active", progressRatio: .4,
           stagnation: { level: goalStatus === "blocked" ? "blocked" : "none", reason: "none", summary: null },
         } : null} onPauseGoal={() => setGoalStatus("paused")} onResumeGoal={() => setGoalStatus("active")} onClearGoal={() => setGoalStatus(null)}
-        onHelpUnblockGoal={() => { setDraft("Help me review the remaining comparison"); setEditorState(null); }} goalDetailsCollapseToken={0} nativeKeyboardOpen={matchMedia("(pointer: coarse)").matches} onboardingInputLocked={false}
+        onHelpUnblockGoal={() => { setDraft("Help me review the remaining comparison"); setEditorState(null); }} goalDetailsCollapseToken={0} nativeKeyboardOpen={!query.has("dock") && matchMedia("(pointer: coarse)").matches} onboardingInputLocked={false}
         onDragOver={noop} onDrop={noop} chatInputRef={input}
         chatInputProps={{ draftKey: "playground-draft", value: draft, editorState, placeholder: "Message Octo…",
           ghostSuggestionRemainder: draft ? query.get("ghost") : null,
@@ -145,6 +150,7 @@ export function Composer({ controller, overlayProps, belowWebPage, draftState, r
           onKeyDown: event => { if (!viewNavigation && event.key === "Enter" && !event.shiftKey) { event.preventDefault(); send(); } }, ...chatInputOverrides }}
         imageInputRef={image} onImageInputChange={noop} imageAttachments={attachments} onOpenImage={(src, alt) => setImageLightbox({ src, alt })} onRemoveImageAttachment={id => setAttachments(current => current.filter(attachment => attachment.id !== id))}
         showVoiceStatus={recording} voiceStatusMessage={recording ? "Recording…" : ""} providerTriggerNoticeProps={null}
+        mobileChatDock={query.has("dock") && <MobileChatDock onOpenHome={noop} onOpenChatNavigation={noop} hasUnreadChats={false} />}
         showComposerNavigationButton={query.get("navigation") === "compact"}
         composerNavigationDestination={viewNavigation ? "sheet" : "chats"} onOpenNavigation={noop} homeAttentionCount={0}
         composerActionMenuProps={{ pendingNewBrowser: false, onOpenBrowser: noop, onOpenNewBrowser: noop,
@@ -164,6 +170,7 @@ export function Composer({ controller, overlayProps, belowWebPage, draftState, r
           activeConversationVisibility: null, activeConversationControllerId: null, activeOrgId: null, activeProjectId: null,
           canShareProject: false, canWriteProject: false, sharingPermissionsLoading: false }}
         mutationDisabled={readOnly} composerRunStopController={controller}
+        {...(overlayProps ?? { composerOverlayRef: overlay })}
       />
     </div>
     <ChatImageLightboxOverlay imageLightbox={imageLightbox} onClose={() => setImageLightbox(null)} />

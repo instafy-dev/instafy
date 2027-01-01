@@ -48,6 +48,7 @@ describe("StudioOrganizationRail", () => {
 
   it("keeps Home and footer actions outside the scrolling team list, including empty teams", async () => {
     await render();
+    expect(container.querySelector('[data-testid="sidebar-recent-button"]')).toBeNull();
     const list = container.querySelector('[data-testid="sidebar-team-rail-list"]')!;
     expect(list.querySelectorAll("button")).toHaveLength(3);
     expect(list.querySelector('[data-testid="sidebar-home-button"]')).toBeNull();
@@ -57,6 +58,29 @@ describe("StudioOrganizationRail", () => {
     const footer = container.querySelector('[data-testid="sidebar-rail-actions"]')!;
     expect(Array.from(footer.querySelectorAll("button")).map((item) => item.dataset.testid))
       .toEqual(["sidebar-org-new", "sidebar-browse-teams", "account"]);
+  });
+
+  it("pins Recent below Home and restores the underlying selection when Recent closes", async () => {
+    const onToggleRecent = vi.fn();
+    const current = () => [...container.querySelectorAll<HTMLElement>('[aria-current="page"]')].map(item => item.dataset.testid);
+    await render({ onToggleRecent });
+    const recent = container.querySelector<HTMLButtonElement>('[data-testid="sidebar-recent-button"]')!;
+    expect(recent.getAttribute("aria-label")).toBe("Recent chats");
+    expect(recent.closest('[data-testid="sidebar-team-rail-list"]')).toBeNull();
+    expect([...container.querySelectorAll("button")].map(item => item.dataset.testid)).toEqual([
+      "sidebar-home-button", "sidebar-recent-button", "sidebar-team-one", "sidebar-team-empty", "sidebar-team-three",
+      "sidebar-org-new", "account",
+    ]);
+    await act(async () => recent.click());
+    expect(onToggleRecent).toHaveBeenCalledOnce();
+    expect(onHome).not.toHaveBeenCalled();
+    expect(onSelectOrganization).not.toHaveBeenCalled();
+    for (const homeActive of [false, true]) {
+      await render({ onToggleRecent, homeActive, recentActive: true });
+      expect(current()).toEqual(["sidebar-recent-button"]);
+      await render({ onToggleRecent, homeActive, recentActive: false });
+      expect(current()).toEqual([homeActive ? "sidebar-home-button" : "sidebar-team-one"]);
+    }
   });
 
   it("selects exact teams and keeps global Home selection distinct from remembered team", async () => {

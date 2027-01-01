@@ -518,6 +518,37 @@ for (const { width, hasTouch } of [{ width: 390, hasTouch: true }, { width: 1280
   });
 }
 
+for (const width of [320, 1024]) {
+  test.describe(`Files outline at ${width}px`, () => {
+    test.use({ viewport: { width, height: 800 }, hasTouch: width === 320 });
+    test("keeps nested headings and their focus rings inside the explorer", async ({ page }) => {
+      await page.goto("/tests/fixtures/workspace-surfaces/index.html?panel=files");
+      await fileEntry(page, "docs").click();
+      const file = fileEntry(page, longFilePath);
+      await file.getByRole("button", { name: /^Expand sections/ }).click();
+      const list = page.getByTestId("files-explorer-scroll");
+      const title = "Navigating to a section with a deliberately long heading in the file explorer";
+      const heading = list.getByRole("button", { name: title, exact: true });
+      await heading.focus();
+      await expect(heading).toHaveAttribute("title", title);
+      await expect(heading).toHaveCSS("text-overflow", "ellipsis");
+      expect(await heading.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+      expect(await list.evaluate(el => el.scrollWidth)).toBe(await list.evaluate(el => el.clientWidth));
+
+      const name = (await file.getByText(longFilePath.split("/").at(-1)!).boundingBox())!;
+      const first = (await list.getByRole("button", { name: "Long filename review", exact: true }).boundingBox())!;
+      expect(first.x).toBeCloseTo(name.x, 0);
+      const indent = (await heading.boundingBox())!.x - first.x;
+      expect(indent).toBeGreaterThan(0);
+      expect(indent).toBeLessThanOrEqual(16);
+      // The focused row's 2px ring and 2px offset must fit before the scroll boundary.
+      const right = await heading.evaluate(el => el.parentElement!.getBoundingClientRect().right);
+      const bounds = (await list.boundingBox())!;
+      expect(bounds.x + bounds.width - right).toBeGreaterThanOrEqual(4);
+    });
+  });
+}
+
 test.describe("Files at 320px", () => {
   test.use({ hasTouch: true });
   test("keeps long filenames and edit controls inside the narrow viewport", async ({ page }, testInfo) => {

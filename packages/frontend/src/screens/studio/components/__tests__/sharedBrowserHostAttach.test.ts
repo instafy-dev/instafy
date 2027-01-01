@@ -96,8 +96,22 @@ describe("waitForSharedBrowserHostReady", () => {
       .resolves.toMatchObject({ kind: "ready" });
     expect(startHost).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ projectId: "project-1", runtimeId: "space", browserSessionId: "surface-1" }));
     expect(fetchHost).toHaveBeenCalledTimes(4);
-    // Quick at first after the start, then less often while it keeps starting.
-    expect(clock.sleeps).toEqual([500, 500, 1_000]);
+    expect(clock.sleeps).toEqual([500, 500, 500]);
+  });
+
+  it.each([
+    [200, [500, 500, 500, 300, 1_000]],
+    [600, [500, 500, 1_000, 1_000, 2_000]],
+  ] as const)("keeps the normal schedule when each read takes %i ms", async (latency, expected) => {
+    const clock = movableClock();
+    const { value } = client([]);
+    let reads = 0;
+    value.fetchHost = async () => {
+      clock.advance(latency);
+      return snapshot(++reads === 6 ? "ready" : "starting");
+    };
+    await waitForSharedBrowserHostReady({ ...base, canControl: true, client: value, ...clock });
+    expect(clock.sleeps).toEqual(expected);
   });
 
   it.each(["idle", "failed"] as const)("asks a viewer to get a builder when the browser is %s", async (state) => {
@@ -197,10 +211,10 @@ describe("waitForSharedBrowserHostReady", () => {
     const { value, fetchHost } = client([snapshot("starting")]);
     const clock = fakeClock();
     await waitForSharedBrowserHostReady({ ...base, canControl: true, client: value, ...clock });
-    expect(clock.sleeps.slice(0, 6)).toEqual([500, 500, 1_000, 1_000, 2_000, 2_000]);
+    expect(clock.sleeps.slice(0, 8)).toEqual([500, 500, 500, 500, 1_000, 2_000, 2_000, 2_000]);
     expect(Math.max(...clock.sleeps)).toBe(SHARED_BROWSER_HOST_MAX_POLL_MS);
-    // 63 reads in the two minutes, where a read every 500 ms made 240.
-    expect(fetchHost).toHaveBeenCalledTimes(63);
+    // One extra early check compared with the previous 63, still bounded.
+    expect(fetchHost).toHaveBeenCalledTimes(64);
     expect(sharedBrowserHostPollDelay(1)).toBe(SHARED_BROWSER_HOST_POLL_MS);
     expect(sharedBrowserHostPollDelay(40)).toBe(SHARED_BROWSER_HOST_MAX_POLL_MS);
   });

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -39,7 +40,7 @@ async function fixture(highlight = async () => true, options = {}) {
     async bindProject(projectId) { this.credentials = { projectId }; }
     clearBinding() { this.credentials = null; }
   }
-  const descriptor = { found: true, disabled: false, identity: "fixture-document:1", tag: "input", type: "password", name: "Verification code" };
+  const descriptor = { found: true, disabled: false, identity: "fixture-document:1", tag: "input", type: "password", name: "Verification code", ...options.field };
   const module = { exports: {} };
   const dependencies = {
     electron: { WebContentsView: class {}, dialog: { showMessageBox: async (_owner, options) => { dialogs.push(options); return { response: 1 }; } } },
@@ -55,8 +56,9 @@ async function fixture(highlight = async () => true, options = {}) {
     "./personalBrowserTeammateActivity": require(path.join(packageRoot, "dist/personalBrowserTeammateActivity.js")),
     "./personalBrowserPageBridge": {
       ...pageBridge,
-      snapshotPersonalBrowserPage: async () => ({
-        url: "https://example.test/", title: "Disposable fixture", text: "Verification code", documentToken: "fixture-document", capturedAt: new Date().toISOString(),
+      signInDestinationReady: async () => options.ready === true,
+      snapshotPersonalBrowserPage: async page => ({
+        url: page.getURL(), title: "Disposable fixture", text: "Verification code", documentToken: "fixture-document", capturedAt: new Date().toISOString(),
         interactive: [{ index: 0, tag: "input", type: "password", name: "Verification code", disabled: false, identity: descriptor.identity, descriptor }],
       }),
       clearPersonalBrowserHumanInput: async () => { clears += 1; },
@@ -85,7 +87,7 @@ async function fixture(highlight = async () => true, options = {}) {
   host.currentProjectId = "project-fixture";
   host.currentPartition = security.derivePersonalBrowserPartition("fixture-profile");
   host.currentOwnerId = "owner-fixture";
-  host.enablePreparedAgentControl(await host.prepareAgentControl(options.mode, options.knownHosts));
+  host.enablePreparedAgentControl(await host.prepareAgentControl(options.mode, options.knownHosts, undefined, options.destination));
   await host.handleControlOperation("snapshot", {});
   return { host, dialogs, highlights, pauses, shieldStates, timers, getClears: () => clears };
 }
@@ -110,6 +112,61 @@ test("Personal host handoff revokes credentials before requesting runtime stop a
   assert.equal(getClears(), previousClears + 1);
   assert.equal(host.getStatus().humanInputRequest, undefined);
   await assert.rejects(host.handleControlOperation("request_human_input", { indices: [0] }), /fresh Personal Browser snapshot/);
+});
+
+test("only a live human input handoff lets the revoked browser turn finish before stopping its worker", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const main = ts.createSourceFile("main.ts", fs.readFileSync(path.join(packageRoot, "src/main.ts"), "utf8"), ts.ScriptTarget.ES2022);
+  const functions = main.statements.filter(node => ts.isFunctionDeclaration(node) &&
+    ["suspendPersonalBrowserRuntime", "waitForDesktopRuntimeJobsToFinish"].includes(node.name?.text));
+  const code = ts.transpileModule(functions.map(node => node.getText(main)).join("\n"), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const { createDesktopQuitWaitControl, withDesktopRuntimeTimeout } = require("../dist/desktopRuntimeActivity.js");
+  for (const [mode, expected] of [
+    ["finish", ["drain", "drain", "stop"]],
+    ["idle", ["drain", "stop"]],
+    ["rejected", ["drain", "stop"]],
+    ["stall", ["drain", "stop"]],
+    ["busy", ["drain", "drain", "stop"]],
+    ["revoked", ["stop"]],
+    ["pause", ["stop"]],
+  ]) {
+    const { host, pauses } = await fixture();
+    const projectId = "project-fixture";
+    host.setRuntimeId(projectId, "worker");
+    if (mode !== "pause") await host.handleControlOperation("request_human_input", { indices: [0] });
+    if (mode === "pause" || mode === "revoked") host.pauseAgentControl();
+    const calls = [];
+    const activeJobs = [1, 0];
+    const never = new Promise(() => {});
+    const shell = {
+      personalBrowserHost: host, pausedPersonalBrowserRuntime: null,
+      desktopRuntime: { projectId, personalBrowser: {}, handle: { exited: never, process: { exitCode: null, signalCode: null } } },
+      createDesktopQuitWaitControl, withDesktopRuntimeTimeout, waitForDesktopQuitPoll: async () => {}, desktopLog() {},
+      fenceDesktopRuntimeForDrain() {
+        calls.push(host.getStatus().runtimeId ? "still bound" : "drain");
+        if (mode === "rejected") throw new Error("could not drain");
+        if (mode === "stall" || (mode === "busy" && calls.length === 2)) return never;
+        return Promise.resolve(mode === "idle" ? 0 : activeJobs.shift());
+      },
+      stopAndDispositionDesktopRuntime() { calls.push("stop"); },
+    };
+    vm.runInNewContext(code, shell);
+    const stopping = shell.suspendPersonalBrowserRuntime(projectId, pauses[0]?.handoffId);
+    if (mode === "stall" || mode === "busy") {
+      await new Promise(resolve => setImmediate(resolve));
+      if (mode === "busy") {
+        t.mock.timers.tick(13_000);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(calls, ["drain", "drain"]);
+      }
+      t.mock.timers.tick(1_000);
+    }
+    await stopping;
+    assert.deepEqual(calls, expected, mode);
+    assert.equal(shell.desktopRuntime, null);
+  }
 });
 
 test("Personal host never publishes guidance after concurrent revocation during field resolution", async () => {
@@ -235,6 +292,134 @@ test("shared tab control waits for paused agent operations and blocks Resume unt
 });
 
 // --- A sign-in handoff keeps the run's approval mode ---
+
+const settings = "https://example.test/keys";
+
+async function guidedFixture(options) {
+  const { host } = await fixture(undefined, options);
+  host.currentVisible = true;
+  const cookies = new EventEmitter();
+  const tab = host.view.webContents = Object.assign(new EventEmitter(), host.view.webContents, {
+    session: { cookies }, isLoadingMainFrame: () => false,
+  });
+  await host.handleControlOperation("request_human_input", { indices: [0] });
+  const cookie = (overrides = {}) => cookies.emit("changed", {}, {
+    httpOnly: true, secure: true, domain: "example.test", path: "/", ...overrides,
+    get value() { throw new Error("Never inspect values"); },
+  }, "inserted", false);
+  function navigate(url) {
+    tab.emit("did-start-navigation", { isMainFrame: true });
+    tab.getURL = () => url;
+    tab.emit("did-stop-loading");
+  }
+  const id = host.getStatus().humanInputRequest.handoffId;
+  return { host, id, tab, cookies, cookie, navigate };
+}
+
+test("guided sign-in needs human input, server change and the exact clear return page, and resumes once", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const options = { destination: settings, field: { type: "email" } };
+  const { host, id, cookies, tab, cookie, navigate } = await guidedFixture(options);
+  const settle = async () => {
+    t.mock.timers.tick(1000);
+    await new Promise(resolve => setImmediate(resolve));
+    return host.getStatus().signInCompletedHandoffId;
+  };
+  cookie(); // No input from the person yet.
+  tab.emit("before-input-event", {}, { type: "keyDown" });
+  cookie({ domain: "different.test" });
+  cookie({ httpOnly: false });
+  cookie({ secure: false });
+  navigate(settings);
+  options.ready = true;
+  assert.equal(await settle(), undefined);
+  navigate(settings + "/other");
+  cookie();
+  assert.equal(await settle(), undefined);
+  options.ready = false; // Another challenge.
+  navigate(settings);
+  assert.equal(await settle(), undefined);
+  options.ready = true;
+  assert.equal(await settle(), id);
+  assert.equal(host.getStatus().agentControlEnabled, false);
+  assert.equal(host.getBrokerStatus().signInCompletedHandoffId, undefined);
+  await assert.rejects(host.prepareAgentControl("ask", [], "old", undefined, true), /changed/);
+  await assert.rejects(host.prepareAgentControl("routine", [], id, undefined, true), /changed/);
+  const epoch = await host.prepareAgentControl("ask", [], id, undefined, true);
+  await host.recheckPreparedSignIn(epoch);
+  host.enablePreparedAgentControl(epoch);
+  assert.equal(cookies.listenerCount("changed"), 0);
+  assert.equal(host.getStatus().signInCompletedHandoffId, undefined);
+  host.setRuntimeId("project-fixture", "worker");
+  assert.equal(await host.confirmSignIn("old", "worker"), false);
+  assert.equal(await host.confirmSignIn(id, "old"), false);
+  await assert.rejects(host.handleControlOperation("snapshot", {}), /Waiting for sign-in/);
+  await assert.rejects(host.prepareAgentControl(), /Waiting for sign-in/);
+  assert.equal(await host.confirmSignIn(id, "worker"), true);
+  assert.equal(await host.confirmSignIn(id, "worker"), false);
+  await host.handleControlOperation("snapshot", {});
+  await assert.rejects(host.prepareAgentControl("ask", [], id, undefined, true), /changed/);
+});
+
+test("a late challenge, navigation or missing worker confirmation revokes the conditional grant", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const reason of ["challenge", "navigation", "timeout"]) {
+    const options = { destination: settings, ready: true };
+    const { host, id, tab, cookie, navigate } = await guidedFixture(options);
+    tab.emit("before-input-event", {}, { type: "keyDown" });
+    cookie();
+    navigate(settings);
+    t.mock.timers.tick(1000);
+    await new Promise(resolve => setImmediate(resolve));
+    const epoch = await host.prepareAgentControl("ask", [], id, undefined, true);
+    await host.recheckPreparedSignIn(epoch);
+    host.enablePreparedAgentControl(epoch);
+    host.setRuntimeId("project-fixture", "worker");
+    if (reason === "challenge") options.ready = false; // Same URL, new OTP form.
+    if (reason === "navigation") navigate(settings);
+    if (reason === "timeout") t.mock.timers.tick(35_000);
+    assert.equal(await host.confirmSignIn(id, "worker"), false);
+    assert.equal(host.getControlCredentials("project-fixture"), null);
+    assert.equal(host.getStatus().humanControlReady, true);
+  }
+});
+
+test("manual walks do not watch cookies and navigation during restart revokes the conditional grant", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const options of [{}, { destination: settings + "?code=x" }, { destination: "https://other.test/" },
+    { destination: "https://example.test:8443/keys" }, { destination: "https://name@example.test/keys" },
+    { destination: settings, field: { type: "text", name: "City" } }]) {
+    const { cookies } = await guidedFixture(options);
+    assert.equal(cookies.listenerCount("changed"), 0);
+  }
+  const { host, id, cookies, tab, cookie, navigate } = await guidedFixture({ destination: settings, ready: true });
+  tab.emit("before-mouse-event", {}, { type: "mouseDown" });
+  cookie();
+  navigate(settings);
+  t.mock.timers.tick(1000);
+  await new Promise(resolve => setImmediate(resolve));
+  const epoch = await host.prepareAgentControl("ask", [], id, undefined, true);
+  navigate(settings + "/other");
+  navigate(settings); // Even a return to the same URL is a new document.
+  await host.recheckPreparedSignIn(epoch);
+  assert.equal(host.isControlEpoch(epoch), false);
+  assert.equal(host.getControlCredentials("project-fixture"), null);
+  assert.equal(cookies.listenerCount("changed"), 0);
+});
+
+test("Escape, hiding the page and Pause each disarm an outstanding guide", async () => {
+  for (const cancel of [
+    ({ tab }) => tab.emit("before-input-event", {}, { type: "keyDown", code: "Escape" }),
+    ({ host }) => host.show(false),
+    ({ host }) => host.pauseAgentControl(),
+  ]) {
+    const guide = await guidedFixture({ destination: settings });
+    assert.equal(guide.cookies.listenerCount("changed"), 1);
+    cancel(guide);
+    assert.equal(guide.cookies.listenerCount("changed"), 0);
+    await assert.rejects(guide.host.prepareAgentControl("ask", [], guide.id, undefined, true), /changed/);
+  }
+});
 
 function routineStarts(dialogs) {
   return dialogs.filter((options) => options.buttons?.length === 3).length;

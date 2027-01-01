@@ -7,6 +7,10 @@ import { StudioSearchReturnProvider } from "../StudioSearchReturnContext";
 
 const layout = vi.hoisted(() => ({ isLargeScreen: true }));
 vi.mock("../../useStudioDesktopLayout", () => ({ useStudioDesktopLayout: () => layout.isLargeScreen }));
+const reference = vi.hoisted(() => ({
+  chatReturn: null as { title: string | null; space: string | null; onPress: () => void } | null,
+}));
+vi.mock("../../../../navigation/StudioListNavigation", () => ({ useStudioChatReference: () => reference }));
 
 describe("message context navigation", () => {
   let container: HTMLDivElement;
@@ -14,7 +18,7 @@ describe("message context navigation", () => {
   const returnToResults = vi.fn();
   const render = async (originToken: string | null) => {
     await act(async () => root.render(<StudioSearchReturnProvider value={{ originToken, returnToResults }}>
-      <ChatMessageContextToolbar />
+      <ChatMessageContextToolbar showChatReturn />
     </StudioSearchReturnProvider>));
   };
   beforeEach(() => {
@@ -23,12 +27,28 @@ describe("message context navigation", () => {
     document.body.appendChild(container);
     root = createRoot(container);
     vi.clearAllMocks();
+    reference.chatReturn = null;
     layout.isLargeScreen = true;
   });
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  it.each([
+    ["General", "Home", "Back to Home › General"],
+    ["Roadmap", null, "Back to Roadmap"],
+    [null, null, "Back to chat"],
+  ])("returns to %s in one press and names the space only across spaces", async (title, space, label) => {
+    layout.isLargeScreen = false;
+    const onPress = vi.fn();
+    reference.chatReturn = { title, space, onPress };
+    await render(null);
+    const button = container.querySelector("button")!;
+    expect(button.getAttribute("aria-label")).toBe(label);
+    await act(async () => button.click());
+    expect(onPress).toHaveBeenCalledOnce();
   });
 
   it("omits the toolbar entirely without a saved search origin", async () => {

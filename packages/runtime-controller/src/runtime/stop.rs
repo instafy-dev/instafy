@@ -4669,8 +4669,7 @@ mod tests {
         .await
     }
 
-    /// Collects formatted log output. A failed fenced release is reported
-    /// only as a warning, so the timeout's wording is asserted here.
+    /// Distinguish release failures that return the same response but log different warnings.
     #[derive(Clone, Default)]
     struct CapturedLogs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
@@ -4831,32 +4830,76 @@ mod tests {
         release_mock.assert_async().await;
     }
 
-    #[tokio::test]
-    async fn strict_provider_release_reports_missing_provider_without_attempting() {
-        let state = test_state_with_provider(None);
-        state.provider_registry.replace(
-            std::collections::HashMap::from([(
-                "default".to_string(),
-                RuntimeProviderConfig {
-                    id: "default".to_string(),
-                    display_name: "Default".to_string(),
-                    kind: "docker".to_string(),
-                    owner_org_id: None,
-                    allowed_org_ids: vec![],
-                    endpoint: Some("http://127.0.0.1:1".to_string()),
-                    auth_token: None,
-                    metadata: None,
-                },
-            )]),
-            "default".to_string(),
-        );
+    #[tokio::test(start_paused = true)]
+    async fn strict_provider_release_rejects_an_unavailable_route_database() {
+        // The unchecked pool cannot connect. Advance its acquisition timeout on Tokio's clock.
+        let state = test_state_with_provider(Some("http://127.0.0.1:1".to_string()));
+        let timeouts = state.pool.state().statistics.get_timed_out;
         let runtime = runtime_details("ready", None);
+        assert_unattempted_release(
+            &state,
+            &runtime,
+            "failed to resolve authoritative provider route for release",
+        )
+        .await;
+        assert_eq!(state.pool.state().statistics.get_timed_out, timeouts + 1);
+    }
+
+    #[tokio::test]
+    async fn strict_provider_release_reports_missing_provider_without_attempting(
+    ) -> anyhow::Result<()> {
+        let pool = crate::tests::require_origin_test_pool("missing provider release test").await?;
+        let server = MockServer::start_async().await;
+        let fallback = server
+            .mock_async(|when, then| {
+                when.method(POST).path("/runtime/release");
+                then.status(204);
+            })
+            .await;
+        let mut config = build_app_config(
+            test_origin_private_key(),
+            test_origin_public_key(),
+            "runtime-stop-missing-provider",
+        );
+        let default = config
+            .runtime_providers
+            .first_mut()
+            .expect("default provider");
+        default.kind = "docker".to_string();
+        default.endpoint = Some(server.base_url());
+        let state = build_test_state(pool, config);
+        let mut runtime = runtime_details("ready", None);
+        runtime.provider = format!("missing_{}", Uuid::new_v4().simple());
+        assert_unattempted_release(
+            &state,
+            &runtime,
+            "runtime provider is not configured; release was not attempted",
+        )
+        .await;
+        fallback.assert_hits_async(0).await;
+        Ok(())
+    }
+
+    async fn assert_unattempted_release(
+        state: &crate::AppState,
+        runtime: &RuntimeDetails,
+        expected_warning: &str,
+    ) {
+        let logs = CapturedLogs::default();
+        let _subscriber = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_writer(logs.clone())
+                .with_ansi(false)
+                .finish(),
+        );
         let lease_id = Uuid::new_v4();
 
         let release =
-            release_runtime_via_provider(&state, &runtime, Some(&lease_id), "test failure").await;
+            release_runtime_via_provider(state, runtime, Some(&lease_id), "test failure").await;
         let (status, response) = build_runtime_stop_response(&changed_outcome(), &release, true);
 
+        let output = logs.contents();
+        assert!(output.contains(expected_warning), "{output}");
         assert_eq!(status, StatusCode::BAD_GATEWAY);
         assert!(!response.ok);
         assert!(!response.provider_release_attempted);

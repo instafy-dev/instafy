@@ -29,16 +29,18 @@ async function mountRail(page: Page, overflow = false, titleBarFree = false) {
       }));
       function Fixture() {
         const [selected,setSelected]=R.useState('two');
+        const [recentActive,setRecentActive]=R.useState(false);
         const [selectionCount,setSelectionCount]=R.useState(0);
         const browseButtonRef=R.useRef(null);
         return h('main',{className:'studio-context-layout','data-wide':true,'data-linked-navigation':true,
-          'data-titlebar-free':${titleBarFree},style:{display:'flex',height:'${overflow ? 440 : 640}px'}},
+          'data-titlebar-free':${titleBarFree},style:{display:'flex',height:'${overflow ? 440 : 640}px',background:'var(--studio-navigation-surface)'}},
           h(StudioOrganizationRail,{
             userId:'rail-test-user',organizations,selectedOrgKey:selected,homeActive:selected==='home',
             titleBarFree:${titleBarFree},browseButtonRef,
-            onHome:()=>setSelected('home'),onBrowseOrganizations:()=>{},onCreateOrganization:()=>{},
+            recentActive,onToggleRecent:()=>setRecentActive(value=>!value),
+            onHome:()=>{setRecentActive(false);setSelected('home');},onBrowseOrganizations:()=>{},onCreateOrganization:()=>{},
             onOpenOrganizationOverview:()=>{},onOpenOrganizationSettings:()=>{},
-            onSelectOrganization:key=>{setSelected(key);setSelectionCount(value=>value+1);},
+            onSelectOrganization:key=>{setRecentActive(false);setSelected(key);setSelectionCount(value=>value+1);},
             account:h('button',{'data-testid':'rail-account',style:{width:'44px',height:'44px'}},'Account'),
           }),
           h('div',null,h('output',{'data-testid':'rail-selected'},selected),
@@ -74,7 +76,7 @@ async function startMouseDrag(page: Page, from: string, to: string) {
 }
 
 async function fixedControls(page: Page) {
-  return Promise.all(["sidebar-home-button", "sidebar-rail-actions", "sidebar-org-new", "sidebar-browse-teams", "rail-account"]
+  return Promise.all(["sidebar-home-button", "sidebar-recent-button", "sidebar-rail-actions", "sidebar-org-new", "rail-account"]
     .map(async testId => ({ testId, bounds: await page.getByTestId(testId).boundingBox() })));
 }
 
@@ -96,19 +98,52 @@ async function activateMenuItemWithKeyboard(page: Page, testId: string) {
 test.describe("mouse and keyboard", () => {
   test.use({ hasTouch: false, viewport: { width: 1280, height: 800 } });
 
+  test("selected Home meets the Mac window controls without a notch", async ({ page }) => {
+    await mountRail(page, false, true);
+    const home = page.getByTestId("sidebar-home-button");
+    const initial = (await home.boundingBox())!;
+    await home.click();
+    await expect(home).toHaveAttribute("aria-current", "page");
+    await page.mouse.down();
+    await expect(home).toHaveAttribute("data-pressed", "true");
+    expect(await home.boundingBox()).toEqual(initial);
+    await page.mouse.up();
+    await page.mouse.move(300, 300);
+    expect(await home.boundingBox()).toEqual(initial);
+
+    // The top edge of the selection should continue straight across the
+    // rail boundary. Check the paint on both sides, including the two masks.
+    const rail = (await page.getByTestId("sidebar-organization-rail").boundingBox())!;
+    const png = await page.screenshot({
+      scale: "css",
+      clip: { x: rail.x + rail.width - 6, y: initial.y - 4, width: 12, height: 8 },
+    });
+    const [above, below] = await page.evaluate(async base64 => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${base64}`;
+      await image.decode();
+      const context = document.createElement("canvas").getContext("2d")!;
+      context.drawImage(image, 0, 0);
+      return [0, 4].map(y => [...new Set(new Uint32Array(context.getImageData(0, y, 12, 4).data.buffer))]);
+    }, png.toString("base64"));
+    expect(above).toHaveLength(1);
+    expect(below).toHaveLength(1);
+    expect(above).not.toEqual(below);
+  });
+
   test("the curved join follows selection without a separate left marker", async ({ page }) => {
     await mountRail(page);
     const home = page.getByTestId("sidebar-home-button");
+    const recent = page.getByTestId("sidebar-recent-button");
     const team = page.getByTestId("sidebar-team-two");
     const hasJoin = (button: Locator) => button.evaluate(element => {
       const style = getComputedStyle(element, "::after");
       return style.content !== "none" && style.clipPath !== "none";
     });
-    for (const [active, inactive] of [[team, home], [home, team], [team, home]]) {
+    for (const active of [team, recent, home, recent, team]) {
       await active.click();
       await expect(active).toHaveAttribute("aria-current", "page");
-      expect(await hasJoin(active)).toBe(true);
-      expect(await hasJoin(inactive)).toBe(false);
+      for (const button of [home, recent, team]) expect(await hasJoin(button)).toBe(button === active);
       const hasLeftMarker = await active.evaluate(button => {
         const left = button.getBoundingClientRect().left;
         return Array.from(button.children).some(child => child.getBoundingClientRect().left < left);
@@ -117,7 +152,7 @@ test.describe("mouse and keyboard", () => {
     }
 
     await page.emulateMedia({ forcedColors: "active" });
-    for (const active of [home, team]) {
+    for (const active of [home, recent, team]) {
       await active.click();
       await expect(active).toHaveAttribute("aria-current", "page");
       await expect(active).toHaveCSS("outline-style", "solid");
@@ -189,9 +224,14 @@ test.describe("mouse and keyboard", () => {
     expect(errors).toEqual([]);
   });
 
-  test("overflow scrolls only the teams while Home and footer stay fixed", async ({ page }) => {
+  test("overflow scrolls only the teams while Home, Recent and footer stay fixed", async ({ page }) => {
     const errors = await mountRail(page, true);
     const controls = await fixedControls(page);
+    await page.getByTestId("sidebar-home-button").focus();
+    await page.keyboard.press("Tab");
+    await expect(page.getByTestId("sidebar-recent-button")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("sidebar-recent-button")).toHaveAttribute("aria-current", "page");
     const list = page.getByTestId("sidebar-team-rail-list");
     const rowHeights = await page.getByTestId("sidebar-team-one").evaluate(button => ({
       button: button.getBoundingClientRect().height,
@@ -213,6 +253,23 @@ test.describe("mouse and keyboard", () => {
 
 test.describe("touch", () => {
   test.use({ hasTouch: true, viewport: { width: 1280, height: 800 } });
+
+  test("a short preview keyboard leaves Home, Recent and teams reachable without overlap", async ({ page }) => {
+    await mountRail(page, true);
+    await page.locator("main").evaluate(layout => {
+      layout.dataset.previewKeyboard = "short";
+      layout.style.height = "180px";
+    });
+    const home = page.getByTestId("sidebar-home-button");
+    const recent = page.getByTestId("sidebar-recent-button");
+    await expect(home).toBeInViewport({ ratio: 1 });
+    await expect(recent).toBeInViewport({ ratio: 1 });
+    expect((await center(recent)).y - (await center(home)).y).toBeGreaterThanOrEqual(44);
+    await page.getByTestId("sidebar-team-eight").tap();
+    await expect(page.getByTestId("rail-selected")).toHaveText("eight");
+    await page.getByTestId("rail-account").scrollIntoViewIfNeeded();
+    await expect(page.getByTestId("rail-account")).toBeInViewport({ ratio: 1 });
+  });
 
   test("an immediate touch swipe scrolls teams without reordering or selecting", async ({ page }) => {
     const errors = await mountRail(page, true);

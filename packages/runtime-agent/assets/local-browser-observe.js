@@ -54,34 +54,33 @@ async function main() {
     for (const requested of input.observations) {
       const locator = page.locator(requested.selector);
       const count = await locator.count();
-      const first = locator.first();
-      let text = null;
-      let computedStyles = {};
-      if (count > 0) {
-        if (requested.text) {
-          text = await first.evaluate(
-            (element, maxChars) => (element.innerText || "").trim().slice(0, maxChars),
-            MAX_TEXT_CHARS,
+      let observed = { text: null, computedStyles: {} };
+      if (count > 0 && (requested.text || requested.computedStyles.length > 0)) {
+        // Read both fields from the same matched element in one browser round trip.
+        observed = await locator.first().evaluate((element, options) => {
+          const text = options.text ? (element.innerText || "").trim().slice(0, options.maxTextChars) : null;
+          if (!options.names.length) return { text, computedStyles: {} };
+          const style = globalThis.getComputedStyle(element);
+          const computedStyles = Object.fromEntries(
+            options.names.map((name) => [
+              name,
+              style.getPropertyValue(name).trim().slice(0, options.maxStyleChars),
+            ]),
           );
-        }
-        if (requested.computedStyles.length > 0) {
-          computedStyles = await first.evaluate((element, options) => {
-            const style = globalThis.getComputedStyle(element);
-            return Object.fromEntries(
-              options.names.map((name) => [
-                name,
-                style.getPropertyValue(name).trim().slice(0, options.maxChars),
-              ]),
-            );
-          }, { names: requested.computedStyles, maxChars: MAX_STYLE_VALUE_CHARS });
-        }
+          return { text, computedStyles };
+        }, {
+          text: requested.text,
+          names: requested.computedStyles,
+          maxTextChars: MAX_TEXT_CHARS,
+          maxStyleChars: MAX_STYLE_VALUE_CHARS,
+        });
       }
       observations.push({
         name: requested.name,
         selector: requested.selector,
         count,
-        text,
-        computedStyles,
+        text: observed.text,
+        computedStyles: observed.computedStyles,
       });
     }
 
@@ -106,22 +105,19 @@ async function main() {
       screenshotDataBase64 = bytes.toString("base64");
     }
 
-    const finalLocation = await page.evaluate((maxChars) => ({
-      value: globalThis.location.href.slice(0, maxChars),
-      tooLong: globalThis.location.href.length > maxChars,
-    }), MAX_URL_CHARS);
-    if (finalLocation.tooLong) {
+    const finalPage = await page.evaluate(({ urlLimit, titleLimit }) => {
+      const url = globalThis.location.href;
+      if (url.length > urlLimit) return { tooLong: true };
+      return { url, title: document.title.slice(0, titleLimit) };
+    }, { urlLimit: MAX_URL_CHARS, titleLimit: MAX_TITLE_CHARS });
+    if (finalPage.tooLong) {
       throw new Error("final page URL exceeds the local browser size limit");
     }
-    const title = await page.evaluate(
-      (maxChars) => document.title.slice(0, maxChars),
-      MAX_TITLE_CHARS,
-    );
 
     process.stdout.write(JSON.stringify({
       requestedUrl: input.url,
-      url: finalLocation.value,
-      title,
+      url: finalPage.url,
+      title: finalPage.title,
       observations,
       screenshotDataBase64,
     }));

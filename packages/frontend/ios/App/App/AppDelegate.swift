@@ -1,6 +1,7 @@
 import UIKit
 import Capacitor
 import WebKit
+import GameController
 import AVFoundation
 import Speech
 import AVFAudio
@@ -30,6 +31,39 @@ private func nativeUiTestSessionIsActive() -> Bool {
     return false
     #endif
 }
+
+#if DEBUG
+private let pageDialogsUiTestEnvironmentKey = "INSTAFY_UI_TEST_PAGE_DIALOGS"
+
+// Buttons on the app's own page that open its dialogs, and one that opens a dialog from a frame
+// in it, each writing what the page heard back. For AppUITests/InstafyPageDialogTests only.
+private let pageDialogsUiTestScript = """
+(() => {
+  const panel = document.createElement("div");
+  Object.assign(panel.style, {
+    position: "fixed", left: "0", right: "0", bottom: "0", zIndex: "2147483647",
+    display: "flex", flexWrap: "wrap", gap: "8px", padding: "12px 12px 40px", background: "#fff",
+  });
+  const result = document.createElement("p");
+  result.textContent = "Dialog result: none";
+  const frame = document.createElement("iframe");
+  frame.title = "Dialog test frame";
+  Object.assign(frame.style, { width: "1px", height: "1px", border: "0" });
+  const add = (label, run) => {
+    const button = document.createElement("button");
+    button.textContent = label;
+    button.addEventListener("click", () => { result.textContent = "Dialog result: " + run(); });
+    panel.appendChild(button);
+  };
+  add("Page confirm", () => "confirm " + window.confirm("Confirm from the page"));
+  add("Page alert", () => { window.alert("Alert from the page"); return "alert closed"; });
+  add("Page prompt", () => "prompt " + window.prompt("Prompt from the page", "typed text"));
+  add("Frame confirm", () => "frame confirm " + frame.contentWindow.confirm("Confirm from a frame"));
+  panel.append(result, frame);
+  document.body.appendChild(panel);
+})();
+"""
+#endif
 
 private func resetNativeOtaForUiTestingIfNeeded() {
     guard nativeOtaDisabledForUiTesting() else {
@@ -81,6 +115,28 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
 }
 
+/// Answers a page's dialog exactly once. The page waits until it hears back, and WebKit stops
+/// the app if it never does, so a dialog that goes away without a choice (UIKit wouldn't show
+/// it, or other code closed it) answers as a closed one: confirm false, prompt null.
+private final class PageDialogReply<Answer> {
+    private var reply: ((Answer) -> Void)?
+    private let unanswered: Answer
+
+    init(unanswered: Answer, _ reply: @escaping (Answer) -> Void) {
+        self.unanswered = unanswered
+        self.reply = reply
+    }
+
+    func send(_ answer: Answer) {
+        reply?(answer)
+        reply = nil
+    }
+
+    deinit {
+        reply?(unanswered)
+    }
+}
+
 class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandler, WKUIDelegate {
     private var audioEngine: AVAudioEngine?
     private var navigationExpiry: Timer?
@@ -105,34 +161,71 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
         true
     }
 
-    override func webViewConfiguration(for instanceConfiguration: InstanceConfiguration) -> WKWebViewConfiguration {
-        let configuration = super.webViewConfiguration(for: instanceConfiguration)
-        if nativeOtaDisabledForUiTesting() {
-            let script = WKUserScript(
-                source: "window.\(nativeOtaUiTestJavascriptFlag) = true;",
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: true
-            )
-            configuration.userContentController.addUserScript(script)
-        }
-        return configuration
+    // Keep the web view at the window origin. Otherwise the status bar plugin
+    // moves the old portrait header under the clock before WebKit can reflow it.
+    // Studio already reserves the safe area in CSS.
+    override func instanceDescriptor() -> InstanceDescriptor {
+        let descriptor = super.instanceDescriptor()
+        var statusBar = descriptor.pluginConfigurations["StatusBar"] as? [String: Any] ?? [:]
+        statusBar["overlaysWebView"] = true
+        descriptor.pluginConfigurations["StatusBar"] = statusBar
+        return descriptor
     }
 
     override func capacitorDidLoad() {
         super.capacitorDidLoad()
-        // Match Studio's canvas while WebKit repaints the area uncovered by
-        // the closing keyboard. The default system background flashes black.
-        let studioCanvas = UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 20 / 255, green: 20 / 255, blue: 20 / 255, alpha: 1)
-                : .white
+        addUiTestScripts()
+        if traitCollection.userInterfaceIdiom == .phone {
+            webView?.configuration.userContentController.addUserScript(WKUserScript(
+                source: """
+                document.documentElement.toggleAttribute('data-iphone-keyboard',
+                    (sessionStorage.iphoneKeyboard ?? '\(GCKeyboard.coalesced == nil)') === 'true');
+                """,
+                injectionTime: .atDocumentEnd, forMainFrameOnly: true
+            ))
+            for name in [Notification.Name.GCKeyboardDidConnect, .GCKeyboardDidDisconnect] {
+                NotificationCenter.default.addObserver(self, selector: #selector(updateKeyboardMode), name: name, object: nil)
+            }
         }
-        webView?.backgroundColor = studioCanvas
-        webView?.scrollView.backgroundColor = studioCanvas
+    }
+
+    // Remember hot-plug changes across page reloads, only for this web view.
+    @objc private func updateKeyboardMode() {
+        webView?.evaluateJavaScript("""
+            sessionStorage.iphoneKeyboard = document.documentElement.toggleAttribute(
+                'data-iphone-keyboard', \(GCKeyboard.coalesced == nil));
+            """)
+    }
+
+    // Scripts the UI tests ask for. They go in here, before the first page loads: Capacitor
+    // replaces the script list of the configuration that webViewConfiguration(for:) returns,
+    // so a script added there never reached the page.
+    private func addUiTestScripts() {
+        guard let scripts = webView?.configuration.userContentController else {
+            return
+        }
+        if nativeOtaDisabledForUiTesting() {
+            scripts.addUserScript(WKUserScript(
+                source: "window.\(nativeOtaUiTestJavascriptFlag) = true;",
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true
+            ))
+        }
+        #if DEBUG
+        if ProcessInfo.processInfo.environment[pageDialogsUiTestEnvironmentKey] == "1" {
+            scripts.addUserScript(WKUserScript(
+                source: pageDialogsUiTestScript,
+                injectionTime: .atDocumentEnd,
+                forMainFrameOnly: true
+            ))
+        }
+        #endif
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillHide(_:)),
+                                               name: UIResponder.keyboardWillHideNotification, object: nil)
         bridge?.registerPluginInstance(InstafyARPlugin())
         bridge?.registerPluginInstance(InstafyCameraExtensionPlugin())
         bridge?.registerPluginInstance(InstafyLanDiscoveryBridgePlugin())
@@ -145,6 +238,32 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
         installAudioSessionBridgeIfNeeded()
         startAudioSessionMonitoringIfNeeded()
         publishAudioSessionSnapshot(reason: "view_did_load")
+    }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        if traitCollection.userInterfaceIdiom == .phone, let webView {
+            let expanded = InstafyKeyboardRotation.expandedFrame(webView.frame, turningTo: size)
+            let peak = expanded.map { InstafyKeyboardRotation.outgoingTransform(height: $0.height) }
+                ?? InstafyKeyboardRotation.returningTransform(webView.frame, turningTo: size)
+            if coordinator.isAnimated, let peak {
+                // On return the scroll view narrows before WebKit reflows. Fit its
+                // contents inside the shrinking clip, keeping the view itself in place.
+                let returning = expanded == nil
+                let layer = returning ? webView.scrollView.layer : webView.layer
+                let fit = CAKeyframeAnimation(keyPath: returning ? "sublayerTransform" : "transform")
+                let rest = NSValue(caTransform3D: CATransform3DIdentity)
+                fit.values = [rest, NSValue(caTransform3D: CATransform3DMakeAffineTransform(peak)), rest]
+                // Follow the accelerating keyboard until WebKit paints the wider chat.
+                // Peak at 140 ms, then ease out through the first landscape layouts.
+                fit.keyTimes = [0, 0.56, 1]
+                fit.timingFunctions = [CAMediaTimingFunction(name: .easeIn), CAMediaTimingFunction(name: .easeInEaseOut)]
+                fit.duration = 0.25
+                fit.isAdditive = true
+                layer.add(fit, forKey: "keyboardRotation")
+            }
+            if let expanded { webView.frame = expanded }
+        }
+        super.viewWillTransition(to: size, with: coordinator)
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -176,6 +295,26 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
             bridge?.webView?.configuration.userContentController.removeScriptMessageHandler(forName: nativeAudioSessionBridgeName)
         }
         stopAudioSessionMonitoring()
+    }
+
+    @objc private func keyboardWillHide(_ note: Notification) {
+        // Capacitor copied the page background to the window on show. Match it
+        // while WebKit repaints the area newly exposed by the shrinking keyboard.
+        if let backdrop = webView?.window?.backgroundColor {
+            webView?.backgroundColor = backdrop
+            webView?.scrollView.backgroundColor = backdrop
+        }
+
+        // On a turn UIKit reports the incoming keyboard height in the old portrait
+        // coordinates. Capacitor's next show event arrives after the animation.
+        guard traitCollection.userInterfaceIdiom == .phone, let size = view.window?.bounds.size,
+              let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+              size.width > size.height, frame.width == size.height, frame.height > 0, frame.height < size.height else { return }
+        let keyboardOnLeft = view.window?.windowScene?.interfaceOrientation == .landscapeLeft
+        bridge?.triggerWindowJSEvent(
+            eventName: "instafyKeyboardRotation",
+            data: "{ \"width\": \(Int(size.width)), \"height\": \(Int(size.height - frame.height)), \"keyboardOnLeft\": \(keyboardOnLeft) }"
+        )
     }
 
     // Studio listens for DeviceMotion samples only when reporting is enabled.
@@ -435,6 +574,79 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
         @unknown default:
             decisionHandler(.prompt)
         }
+    }
+
+    // The page's own dialogs. Being the web view's UI delegate took alert, confirm and prompt
+    // from Capacitor's delegate, and a web view with no one to show them answers at once:
+    // confirm() false, so every "Are you sure?" step in Studio did nothing. The app's own page
+    // gets the system's alerts. A page in a frame, such as a site preview, gets the answer of a
+    // dialog nobody saw, as before, so it can't pass for the app. (Capacitor's cookie bridge
+    // also speaks through prompt(); it is off, see capacitor.config.ts.)
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping () -> Void
+    ) {
+        guard isOwnPage(frame, of: webView) else {
+            completionHandler()
+            return
+        }
+        let reply = PageDialogReply(unanswered: ()) { _ in completionHandler() }
+        let dialog = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        dialog.addAction(UIAlertAction(title: "OK", style: .default) { _ in reply.send(()) })
+        presentPageDialog(dialog)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        guard isOwnPage(frame, of: webView) else {
+            completionHandler(false)
+            return
+        }
+        let reply = PageDialogReply(unanswered: false, completionHandler)
+        let dialog = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        dialog.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in reply.send(false) })
+        dialog.addAction(UIAlertAction(title: "OK", style: .default) { _ in reply.send(true) })
+        presentPageDialog(dialog)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptTextInputPanelWithPrompt prompt: String,
+        defaultText: String?,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (String?) -> Void
+    ) {
+        guard isOwnPage(frame, of: webView) else {
+            completionHandler(nil)
+            return
+        }
+        let reply = PageDialogReply<String?>(unanswered: nil, completionHandler)
+        let dialog = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
+        dialog.addTextField { field in
+            field.text = defaultText
+        }
+        dialog.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in reply.send(nil) })
+        dialog.addAction(UIAlertAction(title: "OK", style: .default) { [weak dialog] _ in
+            reply.send(dialog?.textFields?.first?.text ?? "")
+        })
+        presentPageDialog(dialog)
+    }
+
+    /// Shows a page's dialog over whatever the app shows now. If UIKit won't show it (another
+    /// screen is still on its way in or out), the dialog goes away unseen and its reply answers.
+    private func presentPageDialog(_ dialog: UIAlertController) {
+        var presenter: UIViewController = self
+        while let presented = presenter.presentedViewController, !presented.isBeingDismissed {
+            presenter = presented
+        }
+        presenter.present(dialog, animated: true)
     }
 
     private func startVoiceInputRecognition() {

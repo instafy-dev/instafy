@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
+import type { PrivateKeyRequest, PrivateKeySaveResult } from "./privateKeySave";
 import { listenForStudioControls } from "./macStudioControls";
 import type {
   LocalHardwareIoActionRunRequest,
@@ -8,7 +9,39 @@ import type {
   SerialPortProbeResult,
 } from "@instafy/sdk/hardware-provider";
 
-if (process.platform === "darwin" && process.isMainFrame) listenForStudioControls(ipcRenderer);
+if (process.isMainFrame) {
+  if (process.platform === "darwin") listenForStudioControls(ipcRenderer);
+  window.addEventListener("keydown", handleStudioHistoryKey);
+}
+
+// Keep shortcuts in this renderer. A guest page, another window or a previous
+// account's document must never become the target of an app-wide accelerator.
+function handleStudioHistoryKey(event: KeyboardEvent) {
+  if (!event.isTrusted || event.defaultPrevented || event.repeat || event.isComposing ||
+      event.ctrlKey || event.shiftKey) return;
+  const mac = process.platform === "darwin";
+  if (event.metaKey !== mac || event.altKey === mac) return;
+  const delta = event.key === (mac ? "[" : "ArrowLeft") ? -1
+    : event.key === (mac ? "]" : "ArrowRight") ? 1 : 0;
+  if (!delta || !/^\/studio\/?$/.test(location.pathname)) return;
+  const target = event.composedPath()[0];
+  if (!(target instanceof Element) || target.closest(
+    'input,textarea,select,[contenteditable],[role="textbox"],[role="combobox"],dialog,[role="dialog"],' +
+    '[data-testid="personal-browser-surface"],[data-testid="browser-session-modal"],[data-testid="local-browser-share-viewer"]',
+  ) || document.querySelector('[aria-modal="true"]')) return;
+
+  // Use Chromium's document history even when the compact header hides its
+  // controls. Stay inside Studio and leave Back/Forward blocking to the router.
+  const navigation = (window as Window & {
+    navigation?: { currentEntry: NavigationHistoryEntry | null; entries(): NavigationHistoryEntry[] };
+  }).navigation;
+  const current = navigation?.currentEntry;
+  if (!current) return;
+  const next = navigation.entries()[current.index + delta];
+  if (!next?.sameDocument || !next.url || !/^\/studio\/?$/.test(new URL(next.url).pathname)) return;
+  event.preventDefault();
+  window.history.go(delta);
+}
 
 type DesktopNotificationPayload = {
   title: string;
@@ -88,6 +121,8 @@ export type PersonalBrowserStatus = {
   canGoForward: boolean;
   agentControlEnabled: boolean;
   macComputerUse?: "off" | "choosing" | "active";
+  privateEntry?: boolean;
+  privateEntryId?: string;
   approvalMode?: "ask" | "routine";
   approvalModes?: Array<"ask" | "routine">;
   /** 2: "routine" is the owner tier; reading and plain links are free, other steps ask. */
@@ -409,9 +444,6 @@ contextBridge.exposeInMainWorld("instafyDesktop", {
   desktopUpdaterSetAutomatic: async (enabled: boolean): Promise<DesktopUpdaterStatus> => {
     return await ipcRenderer.invoke("instafy:desktopUpdaterSetAutomatic", enabled);
   },
-  desktopUpdaterOfferAutomatic: async (): Promise<void> => {
-    await ipcRenderer.invoke("instafy:desktopUpdaterOfferAutomatic");
-  },
   desktopUpdaterSetRestartBlocked: async (blocked: boolean): Promise<void> => {
     await ipcRenderer.invoke("instafy:desktopUpdaterSetRestartBlocked", blocked);
   },
@@ -478,6 +510,13 @@ contextBridge.exposeInMainWorld("instafyDesktop", {
     ownerId: string;
   }): Promise<PersonalBrowserStatus> => {
     return (await ipcRenderer.invoke("instafy:personalBrowserRelease", options)) as PersonalBrowserStatus;
+  },
+  personalBrowserSetPrivateEntry: async (options: { ownerId: string; url: string | null }): Promise<PersonalBrowserStatus> =>
+    ipcRenderer.invoke("instafy:personalBrowserSetPrivateEntry", options),
+  personalBrowserSavePrivateKey: async (options: PrivateKeyRequest): Promise<PrivateKeySaveResult> => {
+    if (!process.isMainFrame) return "unavailable";
+    if (!window.navigator.userActivation?.isActive || !document.hasFocus()) return "needsPress";
+    return ipcRenderer.invoke("instafy:personalBrowserSavePrivateKey", options);
   },
   personalBrowserSetBounds: async (options: {
     occluded?: boolean;
@@ -568,12 +607,20 @@ contextBridge.exposeInMainWorld("instafyDesktop", {
     knownHosts?: string[];
     /** The sign-in handoff that Let Octo continue resumes, when known. */
     handoffId?: string;
+    /** One authorized setup destination, and a later conditional resume for its handoff. */
+    guidedSetupUrl?: string;
+    afterSignIn?: boolean;
   }): Promise<PersonalBrowserStatus> => {
     return (await ipcRenderer.invoke(
       "instafy:personalBrowserSetAgentControlEnabled",
       options,
     )) as PersonalBrowserStatus;
   },
+  personalBrowserConfirmSignIn: (options: {
+    ownerId: string;
+    handoffId: string;
+    runtimeId: string;
+  }): Promise<boolean> => ipcRenderer.invoke("instafy:personalBrowserConfirmSignIn", options),
   personalBrowserClearData: async (options: {
     ownerId: string;
   }): Promise<PersonalBrowserStatus> => {

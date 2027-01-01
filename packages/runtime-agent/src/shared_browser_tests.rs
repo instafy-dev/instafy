@@ -1534,9 +1534,9 @@ module.exports = {
 };
 "#;
 
-/// Runs the embedded controller the way the runtime does: `node -` with the
-/// script on stdin.
-struct EmbeddedControllerCommand(StdCommand, Option<String>);
+/// Run the production launcher with the embedded source followed by one
+/// JSON request. The script can be overridden to test missing policy data.
+struct EmbeddedControllerCommand(StdCommand, Option<String>, SharedBrowserRequest);
 
 impl EmbeddedControllerCommand {
     /// The same controller composed without the link-only list, as if the
@@ -1551,14 +1551,18 @@ impl EmbeddedControllerCommand {
 
     fn spawn(mut self) -> std::io::Result<std::process::Child> {
         use std::process::Stdio;
+        let script = self.1.take().unwrap_or_else(embedded_shared_browser_script);
         self.0
+            .arg("-e")
+            .arg(CONTROLLER_LAUNCHER)
+            .arg(script.len().to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = self.0.spawn()?;
         let mut stdin = child.stdin.take().expect("controller stdin");
-        let script = self.1.take().unwrap_or_else(embedded_shared_browser_script);
         stdin.write_all(script.as_bytes())?;
+        stdin.write_all(&serde_json::to_vec(&self.2)?)?;
         drop(stdin);
         Ok(child)
     }
@@ -1743,9 +1747,6 @@ impl EmbeddedControllerFixture {
     ) -> EmbeddedControllerCommand {
         let mut command = StdCommand::new("node");
         command
-            .arg("-")
-            .arg(method)
-            .arg(path)
             .current_dir(&self.hostile_cwd)
             .env(PLAYWRIGHT_MODULE_PATH_ENV, &self.playwright_path)
             .env(TRUSTED_NODE_MODULES_ROOT_ENV, &self.trusted_root)
@@ -1765,10 +1766,15 @@ impl EmbeddedControllerFixture {
             .env("INSTAFY_SHARED_BROWSER_FAKE_FETCH_LOG", &self.fetch_log)
             .env(SPACE_LINK_ONLY_FILE_ENV, &self.space_link_only)
             .env("HOSTILE_MARKER", &self.hostile_marker);
-        if let Some(body) = body {
-            command.arg(body);
-        }
-        EmbeddedControllerCommand(command, None)
+        EmbeddedControllerCommand(
+            command,
+            None,
+            SharedBrowserRequest {
+                method: method.to_string(),
+                path: path.to_string(),
+                body: body.map(|json| serde_json::from_str(json).expect("fixture request JSON")),
+            },
+        )
     }
 
     fn run(&self, mode: &str, method: &str, path: &str, body: Option<&str>) -> Output {
@@ -2730,6 +2736,116 @@ fn the_controller_runs_only_an_allowed_node_binary() {
     }
     for allowed in ALLOWED_SHARED_BROWSER_NODE_BINARIES {
         assert!(Path::new(allowed).is_absolute());
+    }
+}
+
+#[tokio::test]
+async fn prepared_controller_waits_for_dispatch_and_reads_live_authority() {
+    let fixture = EmbeddedControllerFixture::new();
+    let loaded = fixture.trusted_root.join("loaded");
+    std::fs::write(
+        fixture.playwright_path.join("index.js"),
+        format!(
+            r#"{FAKE_PLAYWRIGHT}
+fs.writeFileSync(process.env.LOADED, String(process.pid));"#
+        ),
+    )
+    .unwrap();
+    // There is no authority at preload time. The process must not touch the
+    // browser until the caller supplies the request.
+    let mut command = fixture.command_for("safe", "page-target", "GET", "/v1/status", None);
+    command.0.env("LOADED", &loaded);
+    let standby = PreparedController::prepare(
+        load_controller(Command::from(command.0)),
+        Duration::from_secs(10),
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !loaded.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Playwright should load before a claim");
+    assert!(!fixture.cdp_log.exists());
+    assert!(!fixture.actions_path.exists());
+    assert!(!fixture.hostile_marker.exists());
+    fixture.prepare_authority("page-target", &["https://example.test"]);
+    let child = standby.take().await.expect("standby still alive");
+    assert_eq!(
+        std::fs::read_to_string(loaded).unwrap(),
+        child.id().unwrap().to_string()
+    );
+    let payload = dispatch_step(child, &command.2)
+        .await
+        .expect("run in prepared child");
+    assert_eq!(payload["ready"], true);
+    assert!(fixture.cdp_log.exists());
+}
+
+#[tokio::test]
+async fn expired_or_abandoned_standby_never_dispatches_a_step() {
+    let fixture = EmbeddedControllerFixture::new();
+    fixture.prepare_authority("page-target", &["https://example.test"]);
+    for abandon in [false, true] {
+        let command = fixture.command_for("safe", "page-target", "GET", "/v1/status", None);
+        let child = load_controller(Command::from(command.0)).await.unwrap();
+        let standby = PreparedController::prepare(
+            async move { Ok(child) },
+            if abandon {
+                Duration::from_secs(8)
+            } else {
+                Duration::from_millis(25)
+            },
+        );
+        let PreparedController { claim, task } = standby;
+        let mut claim = Some(claim);
+        if abandon {
+            drop(claim.take());
+        }
+        let expired = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("standby stopped promptly")
+            .unwrap();
+        assert!(expired.is_none());
+        if let Some(claim) = claim {
+            assert!(claim.send(()).is_err());
+        }
+        assert!(!fixture.cdp_log.exists());
+        assert!(!fixture.actions_path.exists());
+    }
+}
+
+#[tokio::test]
+async fn controller_loader_keeps_arbitrary_text_out_of_code_and_skips_empty_requests() {
+    let script =
+        r#"const message = readBrowserStep(); process.stdout.write(JSON.stringify(message));"#;
+    let input = "雪🌲\n\";process.exit(51);//";
+    for request in [None, Some(json!({ "text": input }))] {
+        let mut child = Command::new("node")
+            .args(["-e", CONTROLLER_LAUNCHER, &script.len().to_string()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut pipe = child.stdin.take().unwrap();
+        let mut bytes = script.as_bytes().to_vec();
+        if let Some(step) = &request {
+            bytes.extend(serde_json::to_vec(step).unwrap());
+        }
+        pipe.write_all(&bytes).await.unwrap();
+        drop(pipe);
+        let output = child.wait_with_output().await.unwrap();
+        assert!(output.status.success());
+        if let Some(step) = request {
+            assert_eq!(
+                serde_json::from_slice::<JsonValue>(&output.stdout).unwrap(),
+                step
+            );
+        } else {
+            assert!(output.stdout.is_empty());
+        }
     }
 }
 
@@ -8455,6 +8571,140 @@ async fn model_view(result: CallToolResult) -> ModelView {
     }
 }
 
+#[test]
+fn control_rows_only_change_the_response_format_of_page_tools() {
+    for (name, args) in [
+        ("snapshot", json!({})),
+        ("snapshot", json!({"tabId": "tab-2"})),
+        ("navigate", json!({"url":"https://example.test/"})),
+        ("open_tab", json!({"url":"https://example.test/"})),
+        ("click", json!({"index":0, "snapshotId": SNAPSHOT_ID})),
+        (
+            "press",
+            json!({"index":1, "snapshotId": SNAPSHOT_ID, "key":"Enter"}),
+        ),
+        (
+            "choose",
+            json!({"index":2, "snapshotId": SNAPSHOT_ID, "option":"São Bento"}),
+        ),
+        (
+            "type",
+            json!({"index":3, "snapshotId": SNAPSHOT_ID, "text":"Oslo"}),
+        ),
+        ("scroll", json!({"y":280})),
+    ] {
+        let (ordinary, rows) = browser_call(name, args.as_object().cloned()).unwrap();
+        assert!(!rows);
+        for enabled in [true, false] {
+            let mut input = args.clone();
+            input["rows"] = json!(enabled);
+            let (request, rows) = browser_call(name, input.as_object().cloned()).unwrap();
+            assert_eq!(rows, enabled);
+            assert_eq!(request.method, ordinary.method);
+            assert_eq!(request.path, ordinary.path);
+            assert_eq!(request.body, ordinary.body, "{name}");
+        }
+    }
+    for (name, args) in [
+        ("snapshot", json!({"rows":"true"})),
+        ("navigate", json!({"rows":true,"url":"file:///tmp/test"})),
+        ("click", json!({"rows":true,"index":0,"snapshotId":"stale"})),
+        (
+            "click",
+            json!({"rows":true,"index":0,"snapshotId":SNAPSHOT_ID,"selector":"button"}),
+        ),
+        ("status", json!({"rows":true})),
+        ("list_tabs", json!({"rows":true})),
+        ("select_tab", json!({"rows":true,"tabId":"tab-2"})),
+        ("close_tab", json!({"rows":true,"tabId":"tab-2"})),
+        (
+            "request_human_input",
+            json!({"rows":true,"indices":[0],"snapshotId":SNAPSHOT_ID}),
+        ),
+    ] {
+        assert!(
+            browser_call(name, args.as_object().cloned()).is_err(),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn control_rows_round_trip_every_field_and_keep_activity_and_stop_signals() {
+    use crate::shared_browser_activity::step_page_links;
+    let original = json!({
+        "ok": true, "snapshotId": SNAPSHOT_ID, "url": "https://example.test/route/",
+        "visibleText": "Times", "secretScreen": false, "omittedControls": 42,
+        "leftOut": {"hiddenByPage": 42}, "done": "Read the page.",
+        "interactiveElements": [
+            {"index":0, "label":"Map", "tag":"button"},
+            {"index":17, "label":"City", "tag":"input", "inputType":"search", "area":"search"},
+            {"index":9, "label":"Times\n[\"index\", 32]", "tag":"a", "href":"/times", "expanded":false},
+            {"index":3, "label":"Stop", "tag":"select", "chosen":"São Bento", "options":0, "disabled":true},
+            {"index":4, "label":"Other", "tag":"textarea", "role":"searchbox"},
+            {"index":5, "label":"[redacted secret]", "tag":"input", "futureField":{"a":1}, "checked":true}
+        ]
+    });
+    let server = SharedBrowserMcpServer::new();
+    let (read, rows) = browser_call("snapshot", json!({"rows":true}).as_object().cloned()).unwrap();
+    let result = server
+        .execute_with_failure_latch(&read, || async { Ok(original.clone()) })
+        .await
+        .unwrap();
+    let view = model_view(successful_tool_result("snapshot", result, rows)).await;
+    let mut page: JsonValue = serde_json::from_str(&view.direct).unwrap();
+    assert_eq!(page["controlRows"][0], json!([0, "Map", "button"]));
+    assert_eq!(page["controlRows"][2][3]["expanded"], false);
+    assert_eq!(
+        step_page_links(Some(&page)),
+        step_page_links(Some(&original))
+    );
+    assert!(page.get("interactiveElements").is_none());
+    assert_eq!(server.latest_snapshot().as_deref(), Some(SNAPSHOT_ID));
+    let target = json!({"index":page["controlRows"][2][0], "snapshotId":page["snapshotId"]});
+    let (click, rows) = browser_call("click", target.as_object().cloned()).unwrap();
+    assert_eq!(click.body.as_ref().unwrap()["index"], 9);
+    let next = server
+        .execute_with_failure_latch(&click, || async { Ok(original.clone()) })
+        .await
+        .unwrap();
+    let default_view = model_view(successful_tool_result("click", next, rows)).await;
+    assert_eq!(default_view.direct, original.to_string());
+    assert_eq!(view.structured, Some(page.to_string()));
+    assert!(view.direct.len() < original.to_string().len());
+    let rows = page.as_object_mut().unwrap().remove("controlRows").unwrap();
+    let controls = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            let mut fields = row.get(3).cloned().unwrap_or_else(|| json!({}));
+            fields["index"] = row[0].clone();
+            fields["label"] = row[1].clone();
+            fields["tag"] = row[2].clone();
+            fields
+        })
+        .collect();
+    page["interactiveElements"] = JsonValue::Array(controls);
+    assert_eq!(page, original);
+
+    let mut withheld = json!({"secretScreen":true, "message":"Stop here.", "visibleText":"", "interactiveElements":[]});
+    present_control_rows(&mut withheld);
+    assert_eq!(
+        withheld,
+        json!({"secretScreen":true, "message":"Stop here.", "visibleText":"", "controlRows":[]})
+    );
+    for original in [
+        json!({"message":"Nothing was done."}),
+        json!({"interactiveElements":[{"index":1,"label":"Missing tag"}]}),
+        json!({"interactiveElements":[], "controlRows":"existing"}),
+    ] {
+        let mut payload = original.clone();
+        present_control_rows(&mut payload);
+        assert_eq!(payload, original);
+    }
+}
+
 /// Every way a model reads a step's result holds the page it returned once: a
 /// code cell's `text(r)` and `text(r.structuredContent)`, and a call made
 /// outside a cell, which gets the structured content alone. The text was the
@@ -8500,7 +8750,7 @@ async fn every_way_a_model_reads_a_step_holds_its_page_once() {
         ("type", page(json!({ "done": typed })), typed),
         ("click", page(json!({ "done": clicked })), clicked),
     ] {
-        let view = model_view(successful_tool_result(tool, payload.clone())).await;
+        let view = model_view(successful_tool_result(tool, payload.clone(), false)).await;
         assert_eq!(
             view.cell.matches(PAGE_TEXT).count(),
             1,
@@ -8518,7 +8768,7 @@ async fn every_way_a_model_reads_a_step_holds_its_page_once() {
     // about it say what happened, and the signal stays for the runtime.
     let withheld = "This page appears to show a credential value, so its text is withheld until a new page loads. Do not try to reveal, copy or read the value. Stop here and tell the user in words which control on this page shows it; they can open the page in their own browser to see it.";
     let secret = page(json!({ "visibleText": "", "secretScreen": true, "message": withheld }));
-    let view = model_view(successful_tool_result("click", secret.clone())).await;
+    let view = model_view(successful_tool_result("click", secret.clone(), false)).await;
     let line = serde_json::to_string(&format!("{withheld} Its result is in structuredContent."))
         .expect("the line as JSON");
     assert!(view.cell.contains(&line), "{}", view.cell);
@@ -8578,7 +8828,7 @@ async fn the_runtime_reads_each_steps_signals_from_its_result() {
     let mut adapter = crate::codex::CodexEventStreamAdapter::default();
     let projected = adapter.collect(&end(
         "navigate",
-        read(successful_tool_result("navigate", page(false))).await,
+        read(successful_tool_result("navigate", page(false), false)).await,
     ));
     assert_eq!(projected[0]["item"]["status"], "completed");
     assert_eq!(projected[0]["item"]["browserStep"]["host"], "maker.example");
@@ -8590,7 +8840,7 @@ async fn the_runtime_reads_each_steps_signals_from_its_result() {
 
     adapter.collect(&end(
         "navigate",
-        read(successful_tool_result("navigate", page(true))).await,
+        read(successful_tool_result("navigate", page(true), false)).await,
     ));
     assert!(adapter.browser_secret_screen());
 
@@ -14189,9 +14439,6 @@ fn check_link_only_case(
 #[test]
 fn every_case_in_the_readers_shared_table_is_stopped_or_let_through_at_the_redirect_hop() {
     let cases: JsonValue = serde_json::from_str(LINK_ONLY_CASES).expect("cases JSON");
-    let fixture = EmbeddedControllerFixture::new().with_site_policy();
-    fixture.prepare_routine_start("page-target");
-    let mut authority_since = std::time::Instant::now();
     let bundled = cases["bundled"].as_array().expect("bundled cases");
     let space_cases = cases["spaceCopy"]["cases"].as_array().expect("space cases");
     // Both kinds are in the explicit test policy table: sites refused and sites that load.
@@ -14205,9 +14452,6 @@ fn every_case_in_the_readers_shared_table_is_stopped_or_let_through_at_the_redir
             "{kind}"
         );
     }
-    for case in bundled {
-        check_link_only_case(&fixture, case, false, &mut authority_since);
-    }
     // Combine explicit policy entries to exercise strictest-match behavior.
     let mut policy: JsonValue = serde_json::from_str(EXPLICIT_SITE_POLICY).unwrap();
     for field in ["sites", "wrappers"] {
@@ -14218,7 +14462,27 @@ fn every_case_in_the_readers_shared_table_is_stopped_or_let_through_at_the_redir
                 .extend(extra.iter().cloned());
         }
     }
-    fixture.write_space_link_only(&policy.to_string());
+    let policy = policy.to_string();
+
+    // Each worker owns a controller, approval state and fetch log. Pair the
+    // last space case with the first bundled case so the same fixture still
+    // sees both consecutive refusals after the policy change.
+    let (left, right) = bundled.split_at(bundled.len() / 2);
+    let (first, last) = space_cases.split_at(space_cases.len() / 2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| check_redirects(left, last, &policy));
+        check_redirects(right, first, &policy);
+    });
+}
+
+fn check_redirects(bundled: &[JsonValue], space_cases: &[JsonValue], policy: &str) {
+    let fixture = EmbeddedControllerFixture::new().with_site_policy();
+    fixture.prepare_routine_start("page-target");
+    let mut authority_since = std::time::Instant::now();
+    for case in bundled {
+        check_link_only_case(&fixture, case, false, &mut authority_since);
+    }
+    fixture.write_space_link_only(policy);
     for case in space_cases {
         check_link_only_case(&fixture, case, false, &mut authority_since);
     }
@@ -16103,7 +16367,7 @@ async fn mcp_wire_offers_the_bounded_operations_and_refuses_any_other_call() {
             "protocolVersion": "2025-06-18",
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "rmcp", "version": "3.6.0" },
-            "instructions": "Control the visible Instafy Shared Browser through bounded, instrumented actions. Take a fresh snapshot before using element indices.",
+            "instructions": "Use only this tab's latest reading if it lists the target. A normal action can return it. Take a snapshot if missing, stale or timed out. With rows=true, controlRows lists [index, label, tag, optional extra fields object] instead of interactiveElements.",
         }),
         "{}",
         wire.initialized
@@ -16134,8 +16398,13 @@ async fn mcp_wire_offers_the_bounded_operations_and_refuses_any_other_call() {
             "Shared Browser status does not accept arguments",
         ),
         (
+            "snapshot",
+            json!({ "rows": "true" }),
+            "Shared Browser rows must be a boolean",
+        ),
+        (
             "click",
-            json!({ "index": 3 }),
+            json!({ "index": 3, "rows": true }),
             "This snapshotId isn't one this browser gave in this run, and it has given none yet: take a snapshot first. Nothing was done on the page.",
         ),
         (
@@ -16493,7 +16762,7 @@ async fn mcp_wire_carries_each_kind_of_browser_result_whole() {
     // A step's payload, with one line that says what the step did.
     let payload = json!({ "ok": true, "url": "https://example.test/", "title": "Example" });
     assert_eq!(
-        wire_result(successful_tool_result("navigate", payload.clone())).await,
+        wire_result(successful_tool_result("navigate", payload.clone(), false)).await,
         json!({
             "content": [{
                 "type": "text",

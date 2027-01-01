@@ -714,6 +714,51 @@ mod tests {
         ))
     }
 
+    fn hook_error_kind(error: &anyhow::Error) -> Option<std::io::ErrorKind> {
+        error
+            .downcast_ref::<std::io::Error>()
+            .map(std::io::Error::kind)
+    }
+
+    // On Linux a concurrent test can fork while we write the hook and keep
+    // its writable descriptor until exec. Retry only a refused start. Never
+    // replay input or retry a hook that actually ran.
+    fn start_hook<T>(mut start: impl FnMut() -> Result<T>) -> Result<T> {
+        for _ in 0..100 {
+            match start() {
+                Err(e) if hook_error_kind(&e) == Some(std::io::ErrorKind::ExecutableFileBusy) => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                result => return result,
+            }
+        }
+        start()
+    }
+
+    #[test]
+    fn hook_start_retries_only_a_busy_executable() -> Result<()> {
+        use std::io::{Error, ErrorKind};
+
+        let mut attempts = 0;
+        start_hook(|| {
+            attempts += 1;
+            if attempts == 1 {
+                return Err(Error::from(ErrorKind::ExecutableFileBusy)).context("start hook");
+            }
+            Ok(())
+        })?;
+        assert_eq!(attempts, 2);
+
+        let mut attempts = 0;
+        let denied = start_hook(|| {
+            attempts += 1;
+            Err::<(), _>(Error::from(ErrorKind::PermissionDenied).into())
+        });
+        assert!(denied.is_err());
+        assert_eq!(attempts, 1);
+        Ok(())
+    }
+
     #[test]
     fn install_is_atomic_and_idempotent() -> Result<()> {
         let root = temp_root("instafy-git-shared-hooks");
@@ -746,7 +791,7 @@ mod tests {
             let mode = std::fs::metadata(first.join(name))?.permissions().mode();
             assert_eq!(mode & 0o777, 0o755, "{name}");
         }
-        verify_shared_hooks(&first)?;
+        start_hook(|| verify_shared_hooks(&first))?;
         let _ = std::fs::remove_dir_all(&root);
         Ok(())
     }
@@ -762,7 +807,11 @@ mod tests {
             hooks_dir.join("post-receive"),
             std::fs::Permissions::from_mode(0o644),
         )?;
-        assert!(verify_shared_hooks(&hooks_dir).is_err());
+        let err = start_hook(|| verify_shared_hooks(&hooks_dir)).unwrap_err();
+        assert_eq!(
+            hook_error_kind(&err),
+            Some(std::io::ErrorKind::PermissionDenied)
+        );
         let _ = std::fs::remove_dir_all(&root);
         Ok(())
     }
@@ -788,7 +837,7 @@ mod tests {
             if named {
                 command.env(PUSH_REPORT_ENV, &report);
             }
-            let mut child = command.spawn()?;
+            let mut child = start_hook(|| Ok(command.spawn()?))?;
             child
                 .stdin
                 .take()
@@ -875,7 +924,8 @@ mod tests {
 
         /// Run the hook for one ref update and return its stderr on refusal.
         fn run(&self, refname: &str, old: &str, new: &str, env: &[(&str, &str)]) -> Option<String> {
-            let output = std::process::Command::new(&self.hook)
+            let mut command = std::process::Command::new(&self.hook);
+            command
                 .args([refname, old, new])
                 .current_dir(&self.git_dir)
                 .env("GIT_DIR", &self.git_dir)
@@ -884,9 +934,8 @@ mod tests {
                 .env_remove("GIT_POLICY_DISABLED")
                 .env_remove("GIT_DENY_PATHS")
                 .env_remove("GIT_MAX_BLOB_BYTES")
-                .envs(env.iter().copied())
-                .output()
-                .unwrap();
+                .envs(env.iter().copied());
+            let output = start_hook(|| Ok(command.output()?)).unwrap();
             (!output.status.success()).then(|| String::from_utf8_lossy(&output.stderr).to_string())
         }
 

@@ -3,7 +3,8 @@ import { useLocation } from "react-router-dom";
 import { switchAccount } from "../../../auth/session";
 import { Button } from "../../../components/Button";
 import { SearchInput } from "../../../components/SearchInput";
-import { Spinner } from "../../../components/Spinner";
+import type { ConversationState } from "../../../conversations/conversationState";
+import { ChatListButton } from "./ChatListButton";
 import { beginAccountNavigation } from "../../../navigation/accountNavigation";
 import { useStudioGuardedAccountChange } from "../../../navigation/StudioDraftNavigationGuard";
 import { buildStudioDestinationSearch, type StudioDestination } from "../../../navigation/studioNavigation";
@@ -23,6 +24,10 @@ type RecentChatProps = {
   feed: ReturnType<typeof useRecentChats>;
   mobile?: boolean;
   picker?: Picker;
+  activeSpace?: {
+    conversations: readonly Pick<ConversationState, "controllerId" | "visibility">[];
+    tabs: readonly OrganizationChatTab[];
+  };
   activeProjectId: string | null;
   visibleConversationId: string | null;
   onOpen: (destination: Extract<StudioDestination, { kind: "conversation" }>) => void;
@@ -35,7 +40,25 @@ function chatKey(chat: RecentChat) {
   return JSON.stringify([chat.account.userId, chat.projectId, chat.conversationId]);
 }
 
-function chatRows(chats: RecentChat[], userId: string | null, picker: Picker | undefined, previous: string[]) {
+// The feed uses visits to include older chats opened from elsewhere. On a
+// persistent sidebar, only new activity should move a row under the pointer.
+function desktopRows(chats: RecentChat[], openedExtra: string | null): Row[] {
+  const rows: { key: string; chat: RecentChat }[] = [];
+  let recentCount = 0;
+  for (const chat of chats) {
+    const key = chatKey(chat);
+    // An older unread row can become read before its visit reaches the feed.
+    // Keep it outside the eight while open so neither it nor row eight jumps.
+    if (key !== openedExtra) {
+      recentCount++;
+      if (recentCount > RECENT_LIMIT && !chat.unread) continue;
+    }
+    rows.push({ key, chat });
+  }
+  return rows.sort((a, b) => b.chat.at - a.chat.at || a.key.localeCompare(b.key));
+}
+
+function mobileRows(chats: RecentChat[], userId: string | null, picker: Picker | undefined, previous: string[]) {
   // A local draft has no controller ID. Never match it by title or by a different login's ID.
   const tabs = new Map((picker?.tabs ?? []).map(tab => [
     tab.controllerId ? JSON.stringify([userId, tab.projectId, tab.controllerId]) : "draft:" + tab.id, tab,
@@ -68,12 +91,12 @@ function hasChatFilter(picker?: Picker) {
 /** Match the rows the sheet will actually show, including unpaired drafts. */
 export function mobileChatPickerSize({ userId, feed, picker }: Pick<RecentChatProps, "userId" | "feed" | "picker">) {
   return {
-    count: feed.loading || feed.unavailable ? undefined : chatRows(feed.chats, userId, picker, []).length,
+    count: feed.loading || feed.unavailable ? undefined : mobileRows(feed.chats, userId, picker, []).length,
     filter: hasChatFilter(picker),
   };
 }
 
-export function StudioRecentChats({ userId, feed, mobile, activeProjectId, visibleConversationId, onOpen, picker }: RecentChatProps) {
+export function StudioRecentChats({ userId, feed, mobile, activeProjectId, visibleConversationId, onOpen, picker, activeSpace }: RecentChatProps) {
   const { chats, loading, unavailable, refresh, revalidate } = feed;
   const { showStatus } = useStatus();
   const guard = useStudioGuardedAccountChange();
@@ -93,14 +116,18 @@ export function StudioRecentChats({ userId, feed, mobile, activeProjectId, visib
   // While a drawer is visible, update badges in place and append late responses.
   // Remember keys only. Revoked destinations disappear on the same render.
   const [order, setOrder] = useState<string[]>([]);
-  const rows = chatRows(chats, userId, picker, order);
+  const [extraKeys, setExtraKeys] = useState<string[]>([]);
+  const selectedKey = JSON.stringify([userId, activeProjectId, visibleConversationId]);
+  const openedExtra = extraKeys.includes(selectedKey) ? selectedKey : null;
+  const rows = mobile ? mobileRows(chats, userId, picker, order)
+    : desktopRows(chats, openedExtra);
   if (mobile && (rows.length !== order.length || rows.some((row, i) => row.key !== order[i]))) {
     setOrder(rows.map(row => row.key));
   }
   const visible = search ? rows.filter(({ chat, tab }) => [tab?.title, tab?.spaceName, chat?.title, chat?.projectName,
     chat?.account.email].some(text => text?.toLocaleLowerCase().includes(search))) : rows;
 
-  const open = async ({ tab, chat }: Row) => {
+  const open = async ({ tab, chat, key }: Row) => {
     const latest = beginAccountNavigation();
     const id = Symbol();
     request.current = id;
@@ -113,11 +140,18 @@ export function StudioRecentChats({ userId, feed, mobile, activeProjectId, visib
     const destination = { kind: "conversation", projectId: chat.projectId, conversationControllerId: chat.conversationId } as const;
     if (chat.account.userId === userId) {
       setPending(null);
+      if (!mobile && key !== selectedKey) {
+        // Navigation can be delayed or cancelled. Keep the current extra
+        // until selection actually changes, plus at most the requested one.
+        const next = openedExtra ? [openedExtra] : [];
+        if (chats.indexOf(chat) >= RECENT_LIMIT) next.push(key);
+        if (next.length || extraKeys.length) setExtraKeys(next);
+      }
       onOpen(destination);
       return;
     }
     const current = () => latest() && id === request.current && isAccountSwitchingAllowed();
-    setPending(chatKey(chat));
+    setPending(key);
     try {
       if (current() && await revalidate(chat) && current()) {
         const path = "/studio" + buildStudioDestinationSearch("", destination);
@@ -143,35 +177,21 @@ export function StudioRecentChats({ userId, feed, mobile, activeProjectId, visib
       {visible.map(row => {
         const { key, chat, tab } = row;
         const here = chat?.account.userId === userId;
-        const selected = tab ? tab.id === picker?.activeId : here && activeProjectId === chat?.projectId && visibleConversationId === chat?.conversationId;
+        // Desktop tabs supply status only. Keep the authorized feed's title, selection and navigation.
+        const local = chat && here && chat.projectId === activeProjectId ? activeSpace : undefined;
+        const status = tab ?? local?.tabs.find(item => item.projectId === chat?.projectId && item.controllerId === chat.conversationId);
+        const privateChat = local?.conversations.some(item => item.controllerId === chat?.conversationId && item.visibility === "private");
+        const selected = tab ? tab.id === picker?.activeId : key === selectedKey;
         const account = !chat || here ? null : chat.account.email || "Other account";
         const title = tab?.title || chat?.title || "New chat";
         const spaceName = tab?.spaceName || chat?.projectName;
         const space = chat?.isPersonalHome && title === spaceName ? null : spaceName;
         // The feed can lag the open chat by a read batch. Keep picker badges intact.
         const unread = Boolean(tab?.badge || (chat?.unread && (mobile || !selected)));
-        const running = tab?.running && !tab.attention;
-        const detail = [title, space, account, unread && "Unread", tab?.attention && "Approval needed",
-          tab?.dirty && "Unsent draft", running && "Reply in progress"].filter(Boolean).join(", ");
         return <li key={key}>
-          <Button variant="ghost" size="sm" radius="lg" fullWidth
-            data-testid={tab ? `mobile-navigation-chat-tab-${tab.id}` : "sidebar-recent-chat"} data-unread={unread ? "true" : "false"}
-            aria-current={selected ? "page" : undefined}
-            aria-label={detail} title={detail} onPress={() => { void open(row); }}
-            className={`!min-h-12 !justify-start !gap-2 !px-2 !py-1.5 text-left focus-visible:ring-inset ${selected || pending === key ? "!bg-slate-200/60 dark:!bg-white/10" : ""}`}>
-            <span className="min-w-0 flex-1">
-              <span className={`block truncate text-sm leading-5 text-slate-800 dark:text-slate-100 ${unread ? "font-semibold" : "font-normal"}`}>{title}</span>
-              {space || account ? <span className="flex items-center gap-1 text-xs font-normal leading-4 text-slate-600 dark:text-slate-400">
-                {space ? <span className="truncate">{space}</span> : null}
-                {space && account ? <span aria-hidden="true">·</span> : null}
-                {account ? <span className={space ? "max-w-[60%] shrink-0 truncate" : "truncate"}>{account}</span> : null}
-              </span> : null}
-            </span>
-            {tab?.attention ? <span className="text-xs text-amber-600" data-testid={`mobile-navigation-chat-approve-${tab.id}`}>Approve</span> : null}
-            {tab?.dirty ? <span className="text-xs text-slate-500 dark:text-slate-400">Draft</span> : null}
-            {pending === key || running ? <Spinner size="sm" tone="primary" aria-hidden="true" /> : null}
-            {unread ? <span className="h-[7px] w-[7px] shrink-0 rounded-full bg-blue-500 dark:bg-blue-400" aria-hidden="true" /> : null}
-          </Button>
+          <ChatListButton title={title} tab={status} privateChat={privateChat} space={space} account={account} selected={selected}
+            testId={tab ? `mobile-navigation-chat-tab-${tab.id}` : "sidebar-recent-chat"}
+            unread={unread} pending={pending === key} onPress={() => { void open(row); }} />
         </li>;
       })}
       {!visible.length && (search || !unavailable) ? <li className="px-2 py-2 text-xs text-slate-500 dark:text-slate-400">

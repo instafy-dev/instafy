@@ -626,7 +626,17 @@ function ChatInputEditor(
               }
               onKeyDown?.(event);
             }}
-            onBlur={({ relatedTarget }) => {
+            // iOS sends mousedown just before tap focus. Restoring focus in code
+            // can leave the keyboard closed, so focus alone cannot start the lift.
+            onMouseDownCapture={({ currentTarget: input }) => {
+              if (readOnly || input === document.activeElement || !document.documentElement.hasAttribute("data-iphone-keyboard")) return;
+              input.dataset.keyboardTap = "";
+              requestAnimationFrame(() => {
+                if (input !== document.activeElement) delete input.dataset.keyboardTap;
+              });
+            }}
+            onBlur={({ currentTarget, relatedTarget }) => {
+              delete currentTarget.dataset.keyboardTap;
               // Lexical can restore its last caret on a later agent refresh,
               // which reopens the iOS keyboard after a tap in the transcript.
               if (relatedTarget instanceof Element && relatedTarget.closest(".chat-transcript-scroll")) {

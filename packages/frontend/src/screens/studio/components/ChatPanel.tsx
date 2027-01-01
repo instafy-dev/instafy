@@ -55,6 +55,7 @@ import { formatConversationTranscript, resolveCopyableMessageContent, type ChatC
 import {
   firstAgentOffTurnEngines,
   messageRunsOnTurnEngines,
+  targetsHaveOwnAi,
   resolveChatInputCanRunAmbientParticipationPreflight,
   resolveChatInputHasBrowserTask,
   resolveChatInputRequiresAi,
@@ -82,7 +83,6 @@ import { useConversationParticipants } from "../../../conversations/useConversat
 import {
   buildConversationGoalHealth,
   buildGoalUnblockHelpPrompt,
-  isAutomaticGoalStep,
   isNonRecoverableRunErrorMessage,
   isPlainGoalResume,
   latestGoalAgentHandle,
@@ -204,6 +204,7 @@ import {
   ChatInvitePromptOverlay,
   ChatMessageMenuOverlay,
 } from "./ChatPanelOverlays";
+import { promptNoticeKind } from "./chatPromptNotice";
 import { ConversationMessageRows } from "./ConversationMessageRows";
 import { chatHistoryIn } from "./chatSiteContext";
 import { MultiAgentRunsContext } from "./MultiAgentPlanEntry";
@@ -298,7 +299,8 @@ import { useAgentProfileCards, useChatAgentRoster } from "./useChatAgentRoster";
 import { useChatConversationInviteState } from "./useChatConversationInviteState";
 import { useChatOrgMembers } from "./useChatOrgMembers";
 import { useChatGithubImportFlow } from "./useChatGithubImportFlow";
-import { getMessageType } from "./chatMessageMetadata";
+import { extractMessageDetails, getMessageType } from "./chatMessageMetadata";
+import { IntegrationRequestEntry, SecretRequestEntry } from "./ChatCredentialRequestEntries";
 import {
   type AssistantAgentIdentity,
   type AssistantAvatarMotion,
@@ -388,6 +390,8 @@ import { ChatNewMessagesButton } from "./ChatNewMessagesButton";
 import { useConversationOnScreen } from "./useConversationOnScreen";
 import { useMessageContext } from "../../../conversations/useMessageContext";
 import { useStudioNavigation } from "../../../navigation/useStudioNavigation";
+import { useStudioChatReference } from "../../../navigation/StudioListNavigation";
+import { isDefaultConversationTitle } from "../../../conversations/conversationAutoTitle";
 import { openedMessageRowId, revealCanonicalMessageTarget } from "./messageContextPresentation";
 import { ChatScrollSnapshotBoundary } from "./ChatScrollSnapshotBoundary";
 import { artifactScrollVisit, chatReadingLocation, chatScrollSnapshotKey, resolveChatScrollHistoryVisit } from "./chatScrollHistory";
@@ -434,6 +438,7 @@ import {
   resolveHumanChatIdentity,
 } from "./chatHumanIdentity";
 import { ChatComposerSurface } from "./ChatComposerSurface";
+import { MobileChatDock } from "./MobileChatDock";
 import { AgentRoutePreview, savedChangeAction } from "./AgentRoutePreview";
 import { preferredReviewers } from "./reviewerPreference";
 import { useComposerAgentOptions } from "./useComposerAgentOptions";
@@ -726,6 +731,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const { showStatus } = useStatus();
   const {
     activeProjectId,
+    activeProjectName,
     projectInitialized,
     projectAccessPending,
     projectAccessBlocked,
@@ -795,12 +801,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   }, [activeConversationId, conversations]);
   const goToStudio = useStudioNavigation();
   const { resolveConversationLocalId } = useConversationMessageMetadata();
-  const openConnectedChat = useConnectedChatOpener(activeProjectId, conversationsProjectKey, activeConversationId, location.key, goToStudio);
-  const openReferencedMessage = useCallback<ConversationMessageOpener>((reference) =>
-    "connectedProjectId" in reference ? openConnectedChat(reference) : openConversationMessageReference(reference, {
-      activeProjectId, conversationsProjectKey, resolveConversationLocalId,
-    }, goToStudio),
-  [activeProjectId, conversationsProjectKey, goToStudio, openConnectedChat, resolveConversationLocalId]);
+  const { rememberChat, chatReturn } = useStudioChatReference();
   const searchReturn = useStudioSearchReturn();
   const messageQueryClient = useQueryClient();
   const { tabs: workspaceTabs, keepTabOpen, openPanelTab, openConversationTab, openJobThreadTab, requestUrlPush, peekUrlNavigation } = useWorkspaceTabs();
@@ -846,8 +847,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const returnToLatestMessages = useCallback(() => {
     if (!activeProjectId || !activeConversationId) return;
     goToStudio({ kind: "conversation", projectId: activeProjectId, conversationId: activeConversationId,
-      conversationControllerId: activeConversationControllerId }, { replace: true, searchOriginToken: searchReturn.originToken ?? undefined });
-  }, [activeProjectId, activeConversationId, activeConversationControllerId, goToStudio, searchReturn.originToken]);
+      conversationControllerId: activeConversationControllerId }, {
+      replace: true, searchOriginToken: searchReturn.originToken ?? undefined, fromChatVisit: chatReturn?.fromChatVisit,
+    });
+  }, [activeProjectId, activeConversationId, activeConversationControllerId, goToStudio, searchReturn.originToken, chatReturn?.fromChatVisit]);
   const leaveOpenedMessage = useCallback(() => {
     if (messageTargetActive) returnToLatestMessages();
   }, [messageTargetActive, returnToLatestMessages]);
@@ -985,7 +988,14 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       path: selectedFile.path, projectId: activeProjectId, line: selectedFile.line, markdownView: selectedFile.markdownView,
     }
   ) : null, [activeProjectId, fileOpenRequest, selectedFile, surfaceScope]);
-  useEffect(() => { if (messageTargetActive) selectSurface("chat"); }, [messageTargetActive, location.key, selectSurface]);
+  // A referenced chat may have last shown a file or preview. Wait for the
+  // destination to own its saved views, then let the user switch tabs freely.
+  const referenceVisit = savedScope && chatScrollHistoryVisit ? chatReturn?.fromChatVisit : undefined;
+  const openedReference = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (messageTargetActive || (referenceVisit && referenceVisit !== openedReference.current)) selectSurface("chat");
+    openedReference.current = referenceVisit;
+  }, [messageTargetActive, referenceVisit, location.key, selectSurface]);
   // Whether this chat's Browser view shows a prompt, kept with the chat the
   // view said it for: a chat the person goes to never reads the prompt of
   // the one they left (useChatViewApprovalPending).
@@ -1041,7 +1051,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const handleBackToChat = useCallback(() => {
     setBrowserSubtab("chat");
   }, [setBrowserSubtab]);
-  const { onOpenProjectSettings, onOpenChatNavigation, hasUnreadChats } = useWorkspaceControls();
+  const { onOpenProjectSettings, onOpenChatNavigation, onOpenHome, hasUnreadChats } = useWorkspaceControls();
   const activeConversationEntry = useMemo(() => {
     if (!activeConversationId) {
       return null;
@@ -1052,10 +1062,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const { showComposerNavigationButton, showTouchBottomDock, touchLikeInput } = useStudioNavigationPosture();
   const panelOwnsSafeArea = showTouchBottomDock && chatVisible && !splitSurfaces && Capacitor.getPlatform() === "ios";
   const compactBrowserViewport = !isAtLeastSmallViewport;
-  const [browserPanelSize, setBrowserPanelSize] = useState<{
-    width: number;
-    height: number;
-  } | null>(null);
   useLayoutEffect(() => {
     const root = rootRef.current;
     if (!root) {
@@ -1066,11 +1072,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         return;
       }
       setSurfaceWidth(width);
-      setBrowserPanelSize((current) =>
-        current && current.width === width && current.height === height
-          ? current
-          : { width, height },
-      );
     };
     const rect = root.getBoundingClientRect();
     updateSize(Math.round(rect.width), Math.round(rect.height));
@@ -1089,13 +1090,14 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     observer.observe(root);
     return () => observer.disconnect();
   }, [jobThread]);
+  const browserWidth = splitSurfaces ? surfaceWidth * surfaces.ratio : surfaceWidth;
   const compactBrowserBar = shouldUseCompactBrowserChrome({
-    containerWidth: browserPanelSize ? (splitSurfaces ? browserPanelSize.width * surfaces.ratio : browserPanelSize.width) : null,
+    containerWidth: browserWidth || null,
     compactViewport: compactBrowserViewport,
   });
   const compactSharedBrowserViewport =
-    browserPanelSize !== null
-      ? (splitSurfaces ? browserPanelSize.width * surfaces.ratio : browserPanelSize.width) < ADAPTIVE_SHARED_BROWSER_WIDTH_PX
+    surfaceWidth > 0
+      ? browserWidth < ADAPTIVE_SHARED_BROWSER_WIDTH_PX
       : compactBrowserViewport;
   const pinChatMessagesToBottom = !messageTargetActive && shouldPinChatMessagesToBottom({
     hasMoreHistory,
@@ -1186,6 +1188,25 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     [chatSendQueue, serverSendQueueItems],
   );
   const { projectList } = useProjects();
+  const sourceVisit = chatScrollHistoryVisit?.key;
+  const sourceTitle = activeConversationEntry?.title;
+  const personalHome = projectList.find(project => project.id === activeProjectId)?.isPersonalHome;
+  const sourceSpace = personalHome ? "Home" : activeProjectName;
+  const followReference = useCallback<typeof goToStudio>((destination, options) => {
+    if (!sourceVisit || !rememberChat || destination.kind !== "conversation") return goToStudio(destination, options);
+    // A connected chat may finish validation after the user has gone Back.
+    const fromChatVisit = rememberChat(sourceVisit, {
+      title: sourceTitle && !isDefaultConversationTitle(sourceTitle) ? sourceTitle.trim() : null,
+      space: destination.projectId === activeProjectId ? null : sourceSpace,
+    });
+    if (fromChatVisit) goToStudio(destination, { ...options, fromChatVisit });
+  }, [activeProjectId, goToStudio, rememberChat, sourceSpace, sourceTitle, sourceVisit]);
+  const openConnectedChat = useConnectedChatOpener(activeProjectId, conversationsProjectKey, activeConversationId, location.key, followReference);
+  const openReferencedMessage = useCallback<ConversationMessageOpener>((reference) =>
+    "connectedProjectId" in reference ? openConnectedChat(reference) : openConversationMessageReference(reference, {
+      activeProjectId, conversationsProjectKey, resolveConversationLocalId,
+    }, followReference),
+  [activeProjectId, conversationsProjectKey, followReference, openConnectedChat, resolveConversationLocalId]);
   const { billing: creditBilling, controllerEnabled: creditsControllerEnabled } = useCredits();
   const {
     members: projectMembers,
@@ -4672,13 +4693,15 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     availableCredentials,
     closeAiOnboarding,
     credentialGateDetail,
+    spaceAiNotice,
+    offerFirstChatGptDefault,
     credentialInventoryStatus,
     credentialGateState: accountGate,
     credentialGateStateForBubble: accountGateForBubble,
     credentialRequirements,
     credentialsBusy,
     credentialsReady,
-    heldMessageRetry,
+    heldMessageRetry: accountRetry,
     managedAiAllowanceUsedUp,
     defaultAiCredential,
     handleSetDefaultCredentialFromChat,
@@ -4723,11 +4746,18 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const browserDraft = browserComposerActive && !editingQueuedItem && !workerQuestionReply.active ? deviceTarget : null;
   const connectedBrowserDraft = browserDraft?.kind === "personal" && deviceHandles !== null &&
     personalBrowserAiConnected(deviceHandles, agentByHandle, activeAiCredentials);
-  const draftCredentialsReady = credentialsReady || connectedBrowserDraft;
+  const targetsConnected = useCallback((handles: readonly string[]) =>
+    spaceAiNotice !== null && targetsHaveOwnAi(handles, agentByHandle, activeAiCredentials),
+  [spaceAiNotice, agentByHandle, activeAiCredentials]);
+  const heldMessageRetry = useCallback((handles: readonly string[]) =>
+    accountRetry.canUseAgentConnection && targetsConnected(handles) ? { waitReason: null } : accountRetry,
+  [accountRetry, targetsConnected]);
+  const connectedDraft = browserDraft ? connectedBrowserDraft : targetsConnected(composerTargetAgentHandles);
+  const draftCredentialsReady = credentialsReady || connectedDraft;
   // Keep the draft editable during device setup so the person can @mention
   // someone else. The account-wide default picker would lock a new chat.
   const deviceSetup = browserDraft?.kind === "managed" || browserDraft?.kind === "missing" || browserDraft?.kind === "engine";
-  const hideDraftGate = (connectedBrowserDraft || deviceSetup) && !answerNeedsAi && !pressNeedsAi;
+  const hideDraftGate = (connectedDraft || deviceSetup) && !answerNeedsAi && !pressNeedsAi;
   const credentialGateState = hideDraftGate ? null : accountGate;
   const credentialGateStateForBubble = hideDraftGate ? null : accountGateForBubble;
   const composingForAgents = Boolean(inputValue.trim() && (composerSelection.mentionedHandles.length || composerSelection.targetHandles.length > 1));
@@ -4825,9 +4855,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     notifyAiConfigChanged: emitAiConfigChanged,
     showStatus,
     onOpenAiManager: openAiManager,
-    offerFirstChatGptDefault: credentialRequirements.canDefaultFirstChatGpt === true &&
-      !agentDefaultAi.hasDefaultCredential && !availableCredentials.length &&
-      credentialRequirements.managedAi?.enabled === true && credentialRequirements.managedAi.available,
+    offerFirstChatGptDefault,
     // Connecting from chat chooses personal AI unless a personal default is already set.
     newConnectionDefault: () => !credentialRequirements.hasDefaultCredential && !defaultAiCredential,
   });
@@ -5021,7 +5049,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     hasUser: Boolean(user),
     requirementsResolved: credentialRequirements.requiresUserCredentials !== null,
     hasDefaultCredential: credentialRequirements.hasDefaultCredential,
-    credentialInventoryStatus,
+    credentialInventoryStatus: targetsConnected(plainMessageHandles) ? "ready" : credentialInventoryStatus,
     managedAi: credentialRequirements.managedAi,
     managedAiSelected: gettingStartedManagedAiSelected,
     agentsOnTurnEngine: plainMessageOnTurnEngine,
@@ -5530,6 +5558,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     createConversation,
     createOrgInvitation: createControllerOrgInvitationStrict,
     credentialsReady,
+    targetsConnected,
     managedAiAllowanceUsedUp,
     currentUserId,
     effectiveRuntimeId,
@@ -5991,6 +6020,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     agentName: typingAgentDisplayName.replace(/^@/, ""),
     send: sendBrowserHandBack,
   });
+  const { personalGuide } = browserRequestState;
+  const visibleGuide = useRef<string | null>(null);
+  visibleGuide.current = browserVisible && browserTransport === "personal" && personalGuide?.firstStep
+    ? personalGuide.jobId : null;
+  const privateEntry = browserTransport === "personal" && browserVisible &&
+    personalBrowser.status?.privateEntry === true && personalBrowser.status.ownerId === personalBrowser.ownerId;
   const browserRequestAutoWaiting = browserRequestState.autoWaiting;
   useEffect(() => {
     setBrowserAutoWaiting(browserRequestAutoWaiting);
@@ -6511,7 +6546,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     const aiSetupState =
       activeAiCredentials.length === 0
         ? "missing"
-        : !defaultAiCredential
+        : !defaultAiCredential && !targetsConnected([getDefaultAssistantHandle()])
           ? "needs_default"
           : "ready";
     // Enabling turns on @octo. While its own AI is a turn engine (Claude Code)
@@ -6554,6 +6589,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     onAssistantEnabledChange,
     onRemoveAgentHandle,
     openAiOnboarding,
+    targetsConnected,
     targetsRunOnTurnEngines,
   ]);
   useEffect(() => {
@@ -6579,6 +6615,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
   const {
     queueEditPending,
+    editingRetry,
     handleCancelQueuedEdit,
     handleEditQueuedMessage,
     handleRequeueEditedMessage,
@@ -6586,7 +6623,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     handleSendEditedMessageNow,
     handleSendQueuedMessageNow,
   } = useChatSendQueueActions({
-    heldMessageReady: heldMessageRetry.waitReason === null,
+    heldMessageRetry,
     clearAcceptedDraft,
     credentialsReady,
     outOfCredits,
@@ -6830,10 +6867,15 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     ? composerGhostSuggestion?.remainder ?? null : null;
   const visibleCompletion = completionEligible ? (continuous.control.enabled ? autoCompletion : manualCompletion) : null;
 
+  const mobileChatDock = showTouchBottomDock && chatVisible && onOpenHome && onOpenChatNavigation ? (
+    <MobileChatDock onOpenHome={onOpenHome} onOpenChatNavigation={onOpenChatNavigation}
+      hasUnreadChats={Boolean(hasUnreadChats)} active={personalHome ? "home" : undefined} />
+  ) : null;
   const {
     browserModalBottomInset,
     chatScrollPaddingBottom,
     composerAutoHidden,
+    chatDockMode,
     composerOverlayHeight,
     handleScroll,
     nativeKeyboardOpen,
@@ -6844,7 +6886,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     browserModeActive,
     browserSessionOpen,
     chatSendQueueExpanded,
-    compactBrowserViewport,
+    compactBrowserViewport: showComposerNavigationButton && chatVisible,
+    hasChatDock: mobileChatDock !== null,
     composerGhostSuggestionRemainder: visibleCompletion,
     composerOverlayRef,
     editingQueuedItemActive: Boolean(editingQueuedItem),
@@ -7543,8 +7586,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                   : null;
               const humanSpeakerIdentity =
                 message.role === "user" && !isOwnUserMessage && isGroupHead && humanIdentity &&
-                // Nobody said a goal's next step, so its line names nobody.
-                !isAutomaticGoalStep(message) ? (
+                !promptNoticeKind(message) ? (
                   <HumanSpeakerIdentityLabel
                     projectId={activeProjectId}
                     avatarSeed={humanIdentity.avatarSeed}
@@ -7655,7 +7697,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         hidden={!chatVisible}
         className={chatVisible ? "flex h-full min-h-0 flex-col" : "hidden"}
       >
-      <ChatMessageContextToolbar />
+      <ChatMessageContextToolbar showChatReturn={!conversationWorkspace || showComposerNavigationButton} />
       {activeProjectId && currentUserId ? (
         <LocalBrowserSharing
           key={`${activeProjectId}:${currentUserId}`}
@@ -7670,6 +7712,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       <OpeningStatusRef.Provider value={openingStatus}>
       <ChatTranscriptViewport
         ariaLabel={conversationLabel}
+        onSwipeBack={chatVisible && !messageMenu && !imageLightbox ? chatReturn?.onPress : undefined}
+        visitKey={location.key}
         onSkipPositionRestore={showPositionRecovery ? skipPositionRestore : undefined}
         identityLayout={chatTranscriptIdentityLayout}
         onScrollbarWidthChange={setChatScrollbarWidth}
@@ -7743,6 +7787,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                   installedSkillNames={installedSkills.names}
                   showConnectTools={!projectWriteDisabled && !toolSetupBlocker}
                   managedAiOffer={gettingStartedManagedAiOffer}
+                  spaceAiNotice={spaceAiNotice}
                   selectedAi={gettingStartedSelectedAi}
                   connectedAiLabel={gettingStartedConnectedAiLabel}
                   aiViewState={gettingStartedAiViewState}
@@ -8014,6 +8059,21 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               ) : null}
               <PersonalBrowserSurface
                 aiSetup={aiSetup}
+                credentialGuide={personalGuide && activeProjectId ? {
+                  url: personalGuide.url,
+                  firstStep: personalGuide.firstStep,
+                  form: personalGuide.requests.map(message => {
+                    const entryId = personalBrowser.status?.privateEntryId;
+                    const ownerId = personalBrowser.ownerId;
+                    const agent = personalGuide.agent;
+                    const target = entryId && ownerId && agent && personalGuide.requests.length === 1
+                      ? { entryId, ownerId, agent, url: personalGuide.url } : true;
+                    const Entry = getMessageType(message) === "secret_request" ? SecretRequestEntry : IntegrationRequestEntry;
+                    return <Entry key={entryId ? entryId + message.id : message.id} message={message} projectId={activeProjectId} privateEntry={target}
+                      details={extractMessageDetails(message.metadata)} />;
+                  }),
+                } : null}
+                onFinishPrivateEntry={handleBackToChat}
                 active={browserTransport === "personal" && browserVisible}
                 agentWorking={activeConversationRuns.some((run) =>
                   run.metadata?.browserTransport === "desktop-personal" &&
@@ -8032,7 +8092,17 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                   />
                 ) : null}
                 humanInputIdentityKey={browserHandoff.identityKey}
-                onContinueAfterHumanInput={browserHandoff.continuePersonalRun}
+                onContinueAfterHumanInput={(message, mode, afterSignIn) => afterSignIn
+                  ? browserHandoff.continuePersonal(message, mode, {
+                    display: "Sign-in detected. Continuing setup.",
+                    guide: { afterSignIn },
+                    assertGuideCurrent: () => {
+                      if (!personalGuide || visibleGuide.current !== personalGuide.jobId || document.hidden) {
+                        throw new Error("Setup changed. Return to this chat to continue.");
+                      }
+                    },
+                  })
+                  : browserHandoff.continuePersonalRun(message, mode)}
                 onPauseAgentControl={declineBrowserAutoStart}
                 onSendPage={canSendPages ? sendPersonalPage : undefined}
                 sendPagePending={sendPagePendingViewer === "personal"}
@@ -8252,7 +8322,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       {aiDialog}
       <CredentialsConnectModal {...gettingStartedConnectModalProps} engineChoices={connectEngineChoices} />
 
-      <ChatComposerSurface
+      {!privateEntry && <ChatComposerSurface
         continuousTyping={continuous.control}
         scrollbarInset={chatVisible ? chatScrollbarWidth : 0}
         composerRunStopController={runStop}
@@ -8369,7 +8439,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         queueSurfaceProps={{
           totalQueuedCount,
           editingQueuedItem,
-          editingRetry: editingQueuedItem?.item.needsManualSend ? heldMessageRetry : undefined,
+          editingRetry,
           chatSendQueueExpanded,
           collapsedQueuedMessageSummary,
           queueCanSendNow,
@@ -8466,6 +8536,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         voiceStatusMessage={voiceStatusMessage}
         providerTriggerNoticeProps={providerTriggerNoticeProps}
         showComposerNavigationButton={showComposerNavigationButton && Boolean(onOpenChatNavigation)}
+        mobileChatDock={mobileChatDock}
+        chatDockMode={chatDockMode}
         composerNavigationDestination="sheet"
         onOpenNavigation={() => onOpenChatNavigation?.()}
         hasUnreadChats={hasUnreadChats}
@@ -8588,7 +8660,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             orgMembersLoading || projectCapabilitiesResolved === false,
           onOpenProjectSettings,
         }}
-      />
+      />}
       <ConnectSheet
         isOpen={connectSheetOpen}
         stage={connectSheet.state?.stage ?? "browse"}

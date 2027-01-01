@@ -246,6 +246,7 @@ export async function isControllerSupportAutomationAvailable(
   expectedUserId: string,
   projectId: string | null,
   signal?: AbortSignal,
+  onInvitationAvailable?: () => void,
 ): Promise<boolean> {
   if (!UUID_PATTERN.test(expectedUserId) || (projectId !== null && !UUID_PATTERN.test(projectId))) {
     return false;
@@ -263,7 +264,15 @@ export async function isControllerSupportAutomationAvailable(
       redirect: "error",
       signal,
     });
-    return response.status === 200 && (await response.json())?.available === true;
+    if (response.status !== 200) return false;
+    const body = await response.json();
+    if (signal?.aborted) return false;
+    // An invitation lets the reporter connect. Only a separate, fresh
+    // "available" response permits the form to offer the steps field.
+    if (requestContext.credentialSource === "ambient" && body?.available === false && body.invitationAvailable === true) {
+      onInvitationAvailable?.();
+    }
+    return body?.available === true;
   } catch {
     return false;
   }

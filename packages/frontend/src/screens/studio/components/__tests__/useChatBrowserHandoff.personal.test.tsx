@@ -184,7 +184,7 @@ describe("Personal handoff with the real React browser bridge", () => {
     else expect(call).not.toHaveProperty("knownHosts");
   });
 
-  it("binds Let Octo continue to the sign-in handoff and refuses a card press until it is used", async () => {
+  async function redirectAfterSignIn() {
     let listener: ((status: InstafyDesktopPersonalBrowserStatus) => void) | null = null;
     window.instafyDesktop = { ...window.instafyDesktop!, onPersonalBrowserStatus: (next) => {
       listener = next;
@@ -205,7 +205,36 @@ describe("Personal handoff with the real React browser bridge", () => {
     expect(resultRef.current!.personal.pendingHandoff).toMatchObject({ handoffId: "handoff-1" });
     await expect(resultRef.current!.handoff.startPersonal("Start another task")).rejects.toThrow("Finish the current manual step");
     expect(setEnabled).not.toHaveBeenCalled();
+  }
 
+  it.each([false, true])("checks the sign-in on the live worker before dispatch (still clear: %s)", async clear => {
+    const confirm = vi.fn().mockResolvedValue(clear);
+    window.instafyDesktop!.personalBrowserConfirmSignIn = confirm;
+    await redirectAfterSignIn();
+    let pending!: Promise<boolean | Error>;
+    await act(async () => {
+      pending = resultRef.current!.handoff.continuePersonal("Continue", "ask", {
+        guide: { afterSignIn: "handoff-1" }, assertGuideCurrent: vi.fn(),
+      }).catch((e: Error) => e);
+    });
+    expect(confirm).not.toHaveBeenCalled();
+    await act(async () => startup.resolve({ pid: 42, runtimeId: "personal-fresh" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(confirm).toHaveBeenCalledExactlyOnceWith({
+      ownerId: nativeStatus.ownerId, runtimeId: "personal-fresh", handoffId: "handoff-1",
+    });
+    if (clear) {
+      expect(await pending).toBe(true);
+      expect(value.onSubmit).toHaveBeenCalledOnce();
+    } else {
+      expect(await pending).toBeInstanceOf(Error);
+      expect(value.onSubmit).not.toHaveBeenCalled();
+      expect(setEnabled).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: false }));
+    }
+  });
+
+  it("binds Let Octo continue to the sign-in handoff and refuses a card press until it is used", async () => {
+    await redirectAfterSignIn();
     let pending!: Promise<boolean>;
     await act(async () => { pending = resultRef.current!.handoff.continuePersonalRun("Continue", "ask"); });
     expect(setEnabled).toHaveBeenCalledExactlyOnceWith({

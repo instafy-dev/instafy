@@ -34,6 +34,7 @@ const linkOnlySites = fs.readFileSync(
 );
 // Restrictive cases exercise a space's explicit policy, not a product denylist.
 const customLinkOnlyPolicy = path.join(repositoryRoot, "packages/browser-action-policy/test/link-only-policy.json");
+const launcher = fs.readFileSync(path.join(repositoryRoot, "packages/runtime-agent/assets/shared-browser-launcher.js"), "utf8");
 const scriptSource = [
   ...policyScriptNames.map(policyScript),
   `globalThis.__instafyLinkOnlySites = ${linkOnlySites};`,
@@ -227,7 +228,7 @@ export async function runSharedBrowserAgentTabsFixture() {
     // screen, so the run's tool processes are killed, as runtime-agent kills
     // their process group when a run is stopped.
     async function runTool(method, requestPath, body = null, decisions = [], { stopAtPrompt = false } = {}) {
-      const child = spawn(process.execPath, ["-", method, requestPath, ...(body ? [JSON.stringify(body)] : [])], {
+      const child = spawn(process.execPath, ["-e", launcher, String(Buffer.byteLength(scriptSource))], {
         cwd: temporary,
         env: {
           ...environment,
@@ -246,7 +247,8 @@ export async function runSharedBrowserAgentTabsFixture() {
         stdio: ["pipe", "pipe", "pipe"],
       });
       children.add(child);
-      child.stdin.end(scriptSource);
+      child.stdin.write(scriptSource);
+      child.stdin.end(JSON.stringify({ method, path: requestPath, body }));
       let stdout = "";
       let stderr = "";
       child.stdout.on("data", (chunk) => { stdout += chunk; });
@@ -492,8 +494,15 @@ export async function runSharedBrowserAgentTabsFixture() {
     await ok("POST", "/v1/tabs/select", { tabId: last.tabId });
     const closedLast = await ok("POST", "/v1/tabs/close", { tabId: last.tabId });
     assert.equal(closedLast.agentTabsOpen, 0);
+    assert.deepEqual(closedLast.tabs.map((tab) => tab.tabId), [runPageId]);
     assert.equal(await hasFocus(runPage), true, "After Octo closes its last tab, the run's page is in front");
     assert.equal(runPage.url(), `${research.origin}/`, "The person's page was not touched by Octo's tabs");
+    // Both remaining pages have the same address. Even with no agent tabs,
+    // a new step must act on this run's target rather than the focused one.
+    assert.equal(personsTab.url(), runPage.url());
+    await personsTab.bringToFront();
+    await ok("GET", "/v1/status");
+    assert.equal(await hasFocus(runPage), true, "A same-address tab must not stand in for the run's page");
 
     // 11b. A tab opened at an address the site answers 404 or 410 for (a
     // guessed review address, a page that is gone, with a not-found page or

@@ -21,6 +21,9 @@ export type PersonalBrowserClearDataState = "idle" | "clearing" | "succeeded" | 
 
 const PERSONAL_BROWSER_RUNTIME_READY_TIMEOUT_MS = 45_000;
 const PERSONAL_BROWSER_RUNTIME_POLL_MS = 1_500;
+// Desktop can return the worker id just before the controller sees it online.
+// Check twice inside the first normal interval, then keep the original cadence.
+const PERSONAL_BROWSER_STARTUP_CHECKS_MS = [200, 700, PERSONAL_BROWSER_RUNTIME_POLL_MS];
 // Handoff ids Studio already sent or retired; a late status that still
 // carries one of them never arms the manual-step guard again.
 const PERSONAL_BROWSER_RETIRED_HANDOFF_LIMIT = 8;
@@ -256,6 +259,10 @@ export function usePersonalBrowserBridge({
     if (!ownerId || next.ownerId !== ownerId) {
       return;
     }
+    if (next.privateEntry) {
+      resetHandoff();
+      return;
+    }
     if (next.agentControlEnabled) {
       // Control is back on: Desktop has used or emptied its handoff slot.
       clearPendingHandoff();
@@ -277,7 +284,7 @@ export function usePersonalBrowserBridge({
     const handoff = { handoffId, expiresAtMs: request.expiresAtMs, ownerId };
     boundHandoffRef.current = handoff;
     setPendingHandoff(handoff);
-  }, [clearPendingHandoff, setPendingHandoff]);
+  }, [clearPendingHandoff, resetHandoff, setPendingHandoff]);
 
   const updateStatus = useCallback((next: InstafyDesktopPersonalBrowserStatus) => {
     if (!next.agentControlEnabled) {
@@ -635,6 +642,8 @@ export function usePersonalBrowserBridge({
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const deadline = Date.now() + PERSONAL_BROWSER_RUNTIME_READY_TIMEOUT_MS;
+    let firstResponseAt: number | undefined;
+    let startupCheck = 0;
     setRuntimeDispatchReady(false);
     setRuntimePollTimedOut(false);
     setAgentError(null);
@@ -654,13 +663,25 @@ export function usePersonalBrowserBridge({
         setAgentError(null);
         return;
       }
-      if (Date.now() >= deadline) {
+      const now = Date.now();
+      if (now >= deadline) {
         setRuntimeDispatchReady(false);
         setRuntimePollTimedOut(true);
         setAgentError("The personal browser is usable, but its desktop agent did not become ready.");
         return;
       }
-      timer = setTimeout(() => void poll(), PERSONAL_BROWSER_RUNTIME_POLL_MS);
+      // Skip slots missed during a slow request. A failed read gets the normal backoff.
+      firstResponseAt ??= now;
+      if (!snapshot) startupCheck = PERSONAL_BROWSER_STARTUP_CHECKS_MS.length;
+      let delay = PERSONAL_BROWSER_RUNTIME_POLL_MS;
+      while (startupCheck < PERSONAL_BROWSER_STARTUP_CHECKS_MS.length) {
+        const remaining = firstResponseAt + PERSONAL_BROWSER_STARTUP_CHECKS_MS[startupCheck++] - now;
+        if (remaining > 0) {
+          delay = remaining;
+          break;
+        }
+      }
+      timer = setTimeout(() => void poll(), delay);
     };
     void poll();
 
@@ -842,8 +863,14 @@ export function usePersonalBrowserBridge({
     }
     return bridge.personalBrowserReadPage({ ownerId });
   }, []);
+  const confirmSignIn = useCallback(async (handoffId: string, runtimeId: string) => {
+    const ownerId = personalBrowserOwnerIdRef.current;
+    if (!ownerId) return false;
+    return await browserBridge()?.personalBrowserConfirmSignIn?.({ ownerId, handoffId, runtimeId }) === true;
+  }, []);
   const setAgentControlEnabled = useCallback(
-    async (enabled: boolean, approvalMode?: PersonalBrowserApprovalMode, knownHosts?: readonly string[]) => {
+    async (enabled: boolean, approvalMode?: PersonalBrowserApprovalMode, knownHosts?: readonly string[],
+      guide?: { guidedSetupUrl: string } | { afterSignIn: string }) => {
       const bridge = browserBridge();
       const ownerId = personalBrowserOwnerIdRef.current;
       if (
@@ -861,6 +888,7 @@ export function usePersonalBrowserBridge({
         boundHandoffRef.current = null;
       }
       const handoffId = enabled ? boundHandoffRef.current?.handoffId ?? null : null;
+      if (guide && "afterSignIn" in guide && (!handoffId || handoffId !== guide.afterSignIn)) return null;
       if (handoffId) {
         retireHandoffId(handoffId);
       }
@@ -874,6 +902,7 @@ export function usePersonalBrowserBridge({
           ...(approvalMode ? { approvalMode } : {}),
           ...(enabled && knownHosts && knownHosts.length > 0 ? { knownHosts: [...knownHosts] } : {}),
           ...(enabled && handoffId ? { handoffId } : {}),
+          ...(enabled && guide && ("guidedSetupUrl" in guide ? guide : { afterSignIn: true })),
         });
         if (
           !mountedRef.current ||
@@ -1060,6 +1089,7 @@ export function usePersonalBrowserBridge({
     clearData,
     close,
     closeTab,
+    confirmSignIn,
     goBack,
     goForward,
     navigate,

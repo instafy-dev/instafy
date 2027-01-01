@@ -139,6 +139,22 @@ if (names.includes("choose")) {
 
 Forms support flat strings, numbers, integers, booleans, choices and constant fields. Optional blank fields are omitted. An unchecked boolean checkbox sends false, including when its `form` attribute links it to a form elsewhere on the page. Controls with undeclared names are ignored. Unsupported complex inputs need the JavaScript path. The server remains the authority for validation, defaults, permissions and confirmation. A `ref` is a public record key, visible to other viewers. Sites declaring `ref` in `private_params` must rename that input before upgrading. For action names like `map` or `length`, use `(await instafyBind.ready).byName` to look them up. After inserting forms dynamically, call `await instafyBind.forms(container)`. A submit button may select another declared action with `data-instafy-action`.
 
+The binder disables a generated submit button while the form is sending or the action is unavailable.
+The live status explains why. If you supply your own buttons, keep each button’s disabled state in
+the page, including any review or draft checks. Give disabled buttons a distinct fill and text color
+even on hover. Use the form’s `aria-busy="true"` state to show progress and keep unsent edits intact.
+
+On a page where a list can push a form out of view, put a short link above the list on small screens.
+Link to the form heading so a tap shows the instructions and any outstanding warnings without opening
+the keyboard. Keep the link with the available content and give it a touch target at least 44 px high.
+The [shared menu](../packages/instafy-bind/examples/group-order/index.html) uses this pattern.
+
+```html
+<a class="jump" href="#review">Review the table</a>
+<!-- The list can grow here. -->
+<h2 id="review" tabindex="-1">At the table</h2>
+```
+
 A page can show its read-only content while the action forms load. If the optional module fails to load, call `await instafyBind.forms()` again from a retry button. Controls already attached to actions keep their values.
 
 For a live binder, use `await instafyBind.refresh({ ifNeeded: true })` after `ready` to wait for the initial records. This shares the initial request or its successful result. A false result means the snapshot is unavailable. Show a retry option instead of an empty list. An explicit `await instafyBind.refresh()` reads again, merges records using the usual rules and reports whether the read succeeded. Retrying a read never resubmits the action. Older binders lack this method. Check for it when a site must also run on an older CLI.
