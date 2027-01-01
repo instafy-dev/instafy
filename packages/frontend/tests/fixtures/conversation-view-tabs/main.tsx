@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
+import { useStudioViewportState } from "../../../src/screens/useStudioViewportState";
+import { buildStudioViewportStyle } from "../../../src/screens/studioViewport";
+import { sampleKeyboard } from "./sampleKeyboard";
 import { StudioEntryFrame } from "../../../src/components/StudioEntryFrame";
 import { WorkspaceHydratingFrame } from "../../../src/screens/studio/components/WorkspaceHydratingFrame";
 import { Globe, Page } from "iconoir-react";
@@ -11,12 +14,14 @@ import { useChatComposerLayoutState } from "../../../src/screens/studio/componen
 import { useChatScrollController } from "../../../src/screens/studio/components/useChatScrollOrchestration";
 import { ChatTranscriptViewport } from "../../../src/screens/studio/components/ChatTranscriptViewport";
 import { Composer } from "../run-stop-control/Composer";
+import { MobileChatDock } from "../../../src/screens/studio/components/MobileChatDock";
 import { UserMessageBubble } from "../../../src/screens/studio/components/ChatMessageEntries";
 import { ChatImageLightboxOverlay } from "../../../src/screens/studio/components/ChatPanelOverlays";
 import reviewImageUrl from "../../../public/og-image.png?inline";
 import "../../../src/styles/tailwind.css";
 import "../../../src/screens/studio/StudioContextLayout.css";
 
+const simulator = location.protocol === "capacitor:";
 const query = new URLSearchParams(location.search);
 document.documentElement.classList.toggle("dark", query.get("theme") === "dark");
 const count = Math.max(0, Math.min(12, Number(query.get("files")) || 0));
@@ -37,13 +42,16 @@ function ReturningChat({ controller }: { controller: ChatRunStopController }) {
   const history = { activeConversationId: pendingTab.conversationId, hasMoreHistory: false, isHistoryLoading: false };
   const scroll = useChatScrollController({ ...history, messages, pendingTab, historyVisit: null, loadOlderMessages: () => {} });
   const layout = useChatComposerLayoutState({
-    ...history, ...scroll, rootRef, composerOverlayRef, inputValue: draft[0], isChatInputFocused: () => false,
+    ...history, ...scroll, rootRef, composerOverlayRef, inputValue: draft[0], isChatInputFocused: () => simulator && document.activeElement?.id === "studio-chat-input",
+    hasChatDock: simulator,
     compactBrowserViewport: true, touchLikeInput: true, browserModeActive: false, browserSessionOpen: false,
     chatSendQueueExpanded: false, editingQueuedItemActive: false, queuedSummaryItemCount: 0, totalQueuedCount: 0,
     imageAttachmentCount: 0, sendingAttachment: false, composerGhostSuggestionRemainder: null,
     voiceHoldActive: false, voiceInputListening: false,
   });
-  return <div ref={rootRef} className="relative flex h-dvh flex-col overflow-hidden">
+  return <div ref={rootRef} className="relative flex h-dvh flex-col overflow-hidden"
+    data-testid={simulator ? "chat-panel-root" : undefined}
+    style={simulator ? { height: "calc(100% - max(0px, var(--instafy-safe-area-inset-bottom) - 0.5rem))" } : undefined}>
     <ChatTranscriptViewport ariaLabel="Saved chat" scrollContainerRef={scroll.scrollContainerRef} onScrollbarWidthChange={setScrollbarInset}
       scrollPaddingBottom={layout.chatScrollPaddingBottom} onScroll={layout.handleScroll}>
       <div ref={scroll.handleScrollContentRef}>
@@ -51,8 +59,29 @@ function ReturningChat({ controller }: { controller: ChatRunStopController }) {
       </div>
     </ChatTranscriptViewport>
     <Composer controller={controller} scrollbarInset={scrollbarInset} draftState={draft} readOnly={false} recording={false}
-      overlayProps={{ composerOverlayRef, onCompactLayoutChange: layout.syncComposerOverlap }} />
+      overlayProps={{ composerOverlayRef, onCompactLayoutChange: layout.syncComposerOverlap,
+        ...(simulator && {
+          panelOwnsSafeArea: true, nativeKeyboardOpen: layout.nativeKeyboardOpen, chatDockMode: layout.chatDockMode,
+          touchLikeInput: true, showVoicePrimaryAction: !draft[0].trim(),
+          mobileChatDock: <MobileChatDock onOpenHome={() => {}} onOpenChatNavigation={() => {}} hasUnreadChats={false} />,
+        }) }} />
   </div>;
+}
+
+// Only the simulator bundle uses the real iOS events and viewport sizing.
+// The browser fixture controls its own viewport and animation clock.
+function SimulatorChat() {
+  const controller = useChatRunStop({ conversationId: null, targets: [], canStop: false, viewerUserId: null });
+  const { viewportHeightPx, rotating, rotationStartPx, keyboardMotion, keyboardOpen } = useStudioViewportState({ trackKeyboard: true });
+  useEffect(sampleKeyboard, []);
+  return <main className="studio-context-layout overflow-hidden" data-native-ios
+    data-keyboard-open={keyboardOpen || undefined} data-keyboard-moving={keyboardMotion}
+    data-rotating={rotationStartPx ? (rotating ? "keyboard" : "return") : rotating}
+    style={{ ...buildStudioViewportStyle(viewportHeightPx, keyboardOpen),
+      ...(rotationStartPx && { "--studio-rotation-start": `${rotationStartPx}px` }),
+      paddingInline: "var(--instafy-safe-area-inset-left) var(--instafy-safe-area-inset-right)" }}>
+    <ReturningChat controller={controller} />
+  </main>;
 }
 
 function MobileComposerReview() {
@@ -139,4 +168,4 @@ function Review() {
   </main>;
 }
 
-createRoot(document.getElementById("root")!).render(query.get("context") === "composer" ? <MobileComposerReview /> : <Review />);
+createRoot(document.getElementById("root")!).render(simulator ? <SimulatorChat /> : query.get("context") === "composer" ? <MobileComposerReview /> : <Review />);

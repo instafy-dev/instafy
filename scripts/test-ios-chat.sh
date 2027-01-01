@@ -1,0 +1,47 @@
+#!/bin/bash
+# From a checkout with the frontend dependencies installed, on a Mac with Xcode 26 and iOS 26.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+simulator=
+cleanup() {
+  if [[ -n $simulator ]]; then
+    xcrun simctl shutdown "$simulator" || true
+    xcrun simctl delete "$simulator"
+  fi
+  rm -r "$work"
+}
+trap cleanup EXIT
+
+# Keep the real shell and its plugin paths. Never replace a developer's dist,
+# embedded app, simulator data or local Capacitor settings with the fixture.
+git ls-files -z packages/frontend/{package.json,capacitor.config.ts,ios} |
+  tar -cf - --null -T - | tar -xf - -C "$work"
+app="$work/packages/frontend"
+ln -s "$PWD/node_modules" "$work/node_modules"
+cd packages/frontend
+ln -s "$PWD/node_modules" "$app/node_modules"
+fixture=tests/fixtures/conversation-view-tabs
+unset INSTAFY_REVIEW_BASELINE_SRC
+node --input-type=module - "$fixture" "$app/dist" <<'NODE'
+import { build } from "vite";
+const [, , fixture, outDir] = process.argv;
+await build({
+  configFile: fixture + "/vite.config.ts",
+  build: { outDir, copyPublicDir: false, rollupOptions: { input: fixture + "/index.html" } },
+});
+NODE
+cd "$app"
+mv "dist/$fixture/index.html" dist/index.html
+unset INSTAFY_CAPACITOR_IOS_PATH INSTAFY_CAPACITOR_EXTRA_PLUGINS CAPACITOR_LIVE_UPDATE_PUBLIC_KEY
+node_modules/.bin/cap copy ios
+
+simulator=$(xcrun simctl create "Instafy chat $$" com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro)
+xcrun simctl bootstatus "$simulator" -b
+TEST_RUNNER_INSTAFY_IOS_CHAT_FIXTURE=1 xcodebuild test -project ios/App/App.xcodeproj -scheme App -destination "id=$simulator" \
+  -derivedDataPath "$work/derived" -resultBundlePath "$work/chat.xcresult" -parallel-testing-enabled NO -skipPackageUpdates \
+  -only-testing:AppUITests/InstafyKeyboardRotationTests \
+  -only-testing:AppUITests/AppUITests/testLongChatKeyboard
+# An empty -only-testing selection or a skipped XCTest is not coverage.
+xcrun xcresulttool get test-results tests --path "$work/chat.xcresult" |
+  jq -e 'any(.. | objects; .name == "testLongChatKeyboard()" and .result == "Passed")'

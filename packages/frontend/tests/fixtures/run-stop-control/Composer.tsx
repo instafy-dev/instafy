@@ -23,7 +23,11 @@ const baselineActionAppearance = {
 const reviewImageBytes = Uint8Array.from(atob(reviewImageUrl.split(",")[1]), character => character.charCodeAt(0));
 
 /** The real composer and Lexical editor; only submission and peripheral panes are inert. */
-export function Composer({ controller, overlayProps, belowWebPage, draftState, replyContext, readOnly, recording, viewNavigation, artifactPicker, queueReview, utilityReview, attachmentCount, attachmentSending = false, fullPage = false, newTab = false, stashMessages, composerActions, scrollbarInset, accessNotice, accessChecking, chatInputOverrides }: { controller: ChatRunStopController; overlayProps?: Pick<Parameters<typeof ChatComposerSurface>[0], "composerOverlayRef" | "onCompactLayoutChange">; belowWebPage?: boolean; draftState?: [string, (value: string) => void]; replyContext?: (draft: string, change: (text: string) => void) => ReactNode; readOnly: boolean; recording: boolean; viewNavigation?: ReactNode; artifactPicker?: Parameters<typeof ChatComposerSurface>[0]["artifactPicker"]; queueReview?: { count: number; initialDraft?: string; withStash?: boolean }; utilityReview?: { goalStatus: "active" | "paused" | "blocked" }; attachmentCount?: number; attachmentSending?: boolean; fullPage?: boolean; newTab?: boolean; stashMessages?: string[]; composerActions?: Partial<Parameters<typeof ChatComposerSurface>[0]["composerActionMenuProps"]>; scrollbarInset?: number; accessNotice?: string; accessChecking?: boolean; chatInputOverrides?: Partial<Parameters<typeof ChatComposerSurface>[0]["chatInputProps"]> }) {
+type SurfaceProps = Parameters<typeof ChatComposerSurface>[0];
+type FixtureOverlayProps = Pick<SurfaceProps, "composerOverlayRef" | "onCompactLayoutChange"> &
+  Partial<Pick<SurfaceProps, "nativeKeyboardOpen" | "chatDockMode" | "panelOwnsSafeArea" | "touchLikeInput" | "showVoicePrimaryAction" | "mobileChatDock">>;
+
+export function Composer({ controller, overlayProps, belowWebPage, draftState, replyContext, readOnly, recording, viewNavigation, artifactPicker, queueReview, utilityReview, attachmentCount, attachmentSending = false, fullPage = false, newTab = false, stashMessages, composerActions, scrollbarInset, accessNotice, accessChecking, chatInputOverrides }: { controller: ChatRunStopController; overlayProps?: FixtureOverlayProps; belowWebPage?: boolean; draftState?: [string, (value: string) => void]; replyContext?: (draft: string, change: (text: string) => void) => ReactNode; readOnly: boolean; recording: boolean; viewNavigation?: ReactNode; artifactPicker?: Parameters<typeof ChatComposerSurface>[0]["artifactPicker"]; queueReview?: { count: number; initialDraft?: string; withStash?: boolean }; utilityReview?: { goalStatus: "active" | "paused" | "blocked" }; attachmentCount?: number; attachmentSending?: boolean; fullPage?: boolean; newTab?: boolean; stashMessages?: string[]; composerActions?: Partial<Parameters<typeof ChatComposerSurface>[0]["composerActionMenuProps"]>; scrollbarInset?: number; accessNotice?: string; accessChecking?: boolean; chatInputOverrides?: Partial<Parameters<typeof ChatComposerSurface>[0]["chatInputProps"]> }) {
   const overlay = useRef<HTMLDivElement>(null);
   const input = useRef<ChatInputHandle>(null);
   const image = useRef<HTMLInputElement>(null);
@@ -122,7 +126,7 @@ export function Composer({ controller, overlayProps, belowWebPage, draftState, r
           recipient, onToggle: noop, onToggleHold: () => setPaused(value => !value),
         }}
         accessNotice={accessNotice} accessChecking={accessChecking}
-        {...(overlayProps ?? { composerOverlayRef: overlay })} {...{scrollbarInset}} belowWebPage={belowWebPage} composerAutoHidden={false} compactBrowserViewport={matchMedia("(max-width: 639px)").matches}
+        {...{scrollbarInset}} belowWebPage={belowWebPage} composerAutoHidden={false} compactBrowserViewport={matchMedia("(max-width: 639px)").matches}
         viewNavigation={viewNavigation} artifactPicker={artifactPicker} touchLikeInput={Boolean(viewNavigation)}
         pendingNewTab={newTabPending ? { onCancel: () => setNewTabPending(false) } : null}
         onSubmit={event => { event.preventDefault(); send(); }}
@@ -166,6 +170,7 @@ export function Composer({ controller, overlayProps, belowWebPage, draftState, r
           activeConversationVisibility: null, activeConversationControllerId: null, activeOrgId: null, activeProjectId: null,
           canShareProject: false, canWriteProject: false, sharingPermissionsLoading: false }}
         mutationDisabled={readOnly} composerRunStopController={controller}
+        {...(overlayProps ?? { composerOverlayRef: overlay })}
       />
     </div>
     <ChatImageLightboxOverlay imageLightbox={imageLightbox} onClose={() => setImageLightbox(null)} />
