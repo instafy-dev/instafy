@@ -197,15 +197,17 @@ export function needsPrivateBrowser({ task, personalBrowserOnly }: Pick<BrowserR
   ));
 }
 
+const OPEN_DESKTOP = "Open this chat in the Instafy desktop app.";
+
 export function privateBrowserIssue(
   request: Pick<BrowserRequest, "task" | "personalBrowserOnly">,
   transport: BrowserTransport, privacy: BrowserRequestHost["browserPrivacy"], available = true,
 ): string | null {
   if (!needsPrivateBrowser(request)) return null;
-  if (!available) return "Open this chat in the Instafy desktop app to use the browser on this device.";
+  if (!available) return OPEN_DESKTOP;
   if (privacy === "sharing") return "Stop sharing your tab before opening this site.";
-  if (privacy !== "private") return "Use a private chat without other people for this task.";
-  return transport === "personal" ? null : "Choose This device in Instafy Desktop and ask again in this private chat.";
+  if (privacy !== "private") return "Use a private chat.";
+  return transport === "personal" ? null : "Choose This device and try again.";
 }
 
 /** Why pressing this card cannot open a browser here, or null when it can. */
@@ -214,7 +216,7 @@ export function browserRequestUnavailableReason(request: BrowserRequest, host: B
   const issue = privateBrowserIssue(request, transport, host.browserPrivacy, host.personalAvailable);
   if (issue) return issue;
   if (transport === "personal") {
-    if (!host.personalAvailable) return "This uses the browser on your device. Open this chat in the Instafy desktop app to continue.";
+    if (!host.personalAvailable) return OPEN_DESKTOP;
     return host.personalTurnsAllowed === false
       ? "The browser on this device needs your own AI connection."
       : macWindowBlockReason(host.macComputerUse);

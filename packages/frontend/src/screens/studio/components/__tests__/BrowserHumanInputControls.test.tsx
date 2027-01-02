@@ -40,7 +40,7 @@ describe("BrowserHumanInputControls", () => {
     await render();
     await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="browser-human-input-request"]')!.click());
     const dialog = document.querySelector('[role="dialog"][aria-label="Take over browser"]')!;
-    expect(dialog.textContent).toContain("Octo will pause so you can use the page.");
+    expect(dialog.textContent).toContain("Octo will pause. When ready, choose Let Octo continue.");
     expect(dialog.textContent).toContain("Let Octo continue");
     expect(dialog.textContent).toContain("Keep Octo working");
     expect(dialog.textContent).not.toContain("AI");

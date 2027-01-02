@@ -63,12 +63,23 @@ afterEach(async () => {
 it("only dispatches the catalog pin once, after a click, without replaying the prompt", async () => {
   await render();
   expect(submit).not.toHaveBeenCalled();
-  expect(container.textContent).toContain("FreeFinance");
+  expect(container.textContent).toContain("Add FreeFinance to this space?");
+  expect(container.textContent).toContain("including all its saved keys");
+  expect(button()?.textContent).toBe("Connect FreeFinance");
   await act(async () => { button()!.click(); button()?.click(); });
   const plugin = SKILL_CONNECTORS.find(c => c.id === "freefinance")!;
   expect(submit).toHaveBeenCalledExactlyOnceWith("chat", buildConnectorImportMessage(plugin),
     expect.objectContaining({ agentHandles: ["octo"], targetAgentHandles: ["octo"], requireDispatch: true, expectedLaneIdle: true }));
   expect(button()).toBeNull();
+});
+
+it("explains the private browser requirement once before connecting from chat", async () => {
+  messages[0] = { ...prompt, metadata: { prompt_metadata: { pluginSetupCatalog: ["gmail"], agentSelection: { active: ["octo"] } } } };
+  await render(undefined, { details: { pluginSetup: "gmail" } });
+  expect(container.textContent).toContain("private chat in Instafy Desktop");
+  expect(container.textContent?.match(/This device/gi)).toHaveLength(1);
+  expect(button()?.textContent).toBe("Connect Gmail");
+  expect(submit).not.toHaveBeenCalled();
 });
 
 it("rechecks the copy and retries a refused start without an import", async () => {

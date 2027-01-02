@@ -1027,7 +1027,7 @@ function PrivateKeyAction({ target, name, projectId, onSaved, onPaste, verify }:
   }
   return <>
     <Text as="p" variant="caption" tone="muted">
-      Open your connection below and show its API key. Save it to this space for @{target.agent} without copying it. @{target.agent} will then check the connection.
+      Show the API key below. Save it to this space so @{target.agent} can check the connection.
     </Text>
     <div className="flex flex-wrap items-center gap-2">
       <Button variant="primary" size="sm" isDisabled={busy} onPress={() => void save()} data-testid="private-key-save">

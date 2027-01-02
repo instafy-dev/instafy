@@ -49,11 +49,12 @@
   },
   "gmail": {
     "files": {
-      ".instafy-pack.json": "cd5f0d52acd981a15fefe49dc57f8a7a0356e664",
+      ".instafy-pack.json": "8ac52ae2898717f7bd93b2b5eb3446082930ed2d",
       "SKILL.md": "d0046242d1db4b9ee65ebd6850104bb5ae286560"
     },
     "older": {
       ".instafy-pack.json": [
+        "cd5f0d52acd981a15fefe49dc57f8a7a0356e664",
         "073dc27fbb021b987e97102c4209b78f984f9eee"
       ],
       "SKILL.md": [
@@ -366,11 +367,12 @@
   },
   "outlook": {
     "files": {
-      ".instafy-pack.json": "af7471b0c74a3380e5aa5e8d0a0a8ecfe4bfdc0e",
+      ".instafy-pack.json": "a3c85f61305a6c9fd607e9bd7d2ff0d3939be248",
       "SKILL.md": "9271296031f04230ea7c5987445962873c6dda2a"
     },
     "older": {
       ".instafy-pack.json": [
+        "af7471b0c74a3380e5aa5e8d0a0a8ecfe4bfdc0e",
         "dafd88f3db47ef9cb4745fe7856a9ec7b58bf126"
       ],
       "SKILL.md": [

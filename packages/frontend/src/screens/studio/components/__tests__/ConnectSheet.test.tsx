@@ -772,7 +772,7 @@ describe("ConnectSheet", () => {
     it("shows a browser guide without offering a secret or claiming an account is unnecessary", async () => {
       await render({ initial: "browse", spies: spies() });
       await act(async () => query<HTMLButtonElement>('[data-testid="connect-row-gmail"]')!.click());
-      expect(query('[data-testid="connect-confirm-needs-line"]')?.textContent).toContain("This device");
+      expect(query('[data-testid="connect-confirm-needs-line"]')?.textContent).toMatch(/private chat.*Desktop.*This device.*sign in/);
       expect(query('[data-testid="connect-confirm-access-line"]')?.textContent).toContain("mark an unread thread as read");
       expect(query('[data-testid="connect-confirm-details"]')?.textContent).not.toContain("Settings it can use");
     });
@@ -781,9 +781,9 @@ describe("ConnectSheet", () => {
       const ar = SKILL_CONNECTORS.find((entry) => entry.id === "instafy-ar")!;
       const s = spies();
       await render({ initial: ar, spies: s });
-      expect(query('[data-testid="connect-confirm-needs-line"]')?.textContent).toBe("No account or API key is required.");
+      expect(query('[data-testid="connect-confirm-needs-line"]')?.textContent).toBe("No account or key needed.");
       expect(query('[data-testid="connect-confirm-access-line"]')?.textContent).toBe(
-        "It isn\u2019t meant to change anything outside this space. It runs with the same access as the agent that uses it, including every key saved for that agent.",
+        "No external changes listed. Uses the agent’s access, including all its saved keys.",
       );
       expect(query('[data-testid="connect-confirm-details"]')?.textContent).not.toContain("Settings it can use");
       expect(s.onConnect).not.toHaveBeenCalled();
@@ -801,13 +801,13 @@ describe("ConnectSheet", () => {
       // and read. The words are the plugin's own, from the exact version that
       // Connect installs, inside our fixed sentences.
       expect(query('[data-testid="connect-confirm-install-line"]')?.textContent).toBe(
-        "Read and answer in your Slack channels. Setup runs here, in this chat.",
+        "Read and answer in your Slack channels.",
       );
       expect(query('[data-testid="connect-confirm-needs-line"]')?.textContent).toBe(
-        "Setup will ask you for one value from Slack, in a card you paste into. A value you paste there is saved in this space\u2019s Secrets and never goes into a chat message.",
+        "Enter one value from Slack in the setup card. Saved in this space’s Secrets, never in chat.",
       );
       expect(query('[data-testid="connect-confirm-access-line"]')?.textContent).toBe(
-        "Outside this space, it can post a message and add a reaction. Its guide says to ask you first, but Instafy doesn\u2019t enforce that. It runs with the same access as the agent that uses it, including every key saved for that agent.",
+        "Can post a message and add a reaction. The guide says to ask first, but Instafy doesn’t enforce this. Uses the agent’s access, including all its saved keys.",
       );
       expect(queryAll('[data-testid="connect-confirm-stage"] > p')).toHaveLength(3);
       // No variable name, no repo, no folder before Details is opened: none of
@@ -852,7 +852,7 @@ describe("ConnectSheet", () => {
 
       expect(query('[role="dialog"]')?.getAttribute("aria-label")).toBe("Connect Notion");
       expect(query('[data-testid="connect-confirm-install-line"]')?.textContent).toBe(
-        `${notion.plugin.description} Setup runs here, in this chat.`,
+        notion.plugin.description,
       );
       // What Notion calls the value is the pack's to say, and the pack is not
       // here yet: it says it on the secret card, seconds later, in the setup
@@ -883,7 +883,7 @@ describe("ConnectSheet", () => {
       const settings = ["BOT_TOKEN", "SIGNING_SECRET", "TEAM_ID"];
       await render({ initial: { ...slack, plugin: { ...slack.plugin, settings } }, spies: spies() });
       expect(query('[data-testid="connect-confirm-needs-line"]')?.textContent).toBe(
-        "Setup will ask you for the values it needs from Slack, one at a time, in a card you paste into. A value you paste there is saved in this space\u2019s Secrets and never goes into a chat message.",
+        "Enter Slack settings one at a time in the setup card. Saved in this space’s Secrets, never in chat.",
       );
       expect(queryAll('[data-testid="connect-confirm-details"] li').map((item) => item.textContent)).toEqual(settings);
     });
@@ -893,7 +893,7 @@ describe("ConnectSheet", () => {
       const s = spies();
       await render({ initial: ar, skillStates: new Map([[ar.skillName, "installed"]]), spies: s });
       expect(query('[data-testid="connect-confirm-install-line"]')?.textContent)
-        .toBe(`Installed in .agents/skills/instafy-ar. Version ${ar.plugin.version} is up to date. No account or API key is required.`);
+        .toBe(`Installed in .agents/skills/instafy-ar. Version ${ar.plugin.version} is up to date. No account or key needed.`);
       await act(async () => query<HTMLButtonElement>('[data-testid="connect-confirm-set-up-again"]')?.click());
       expect(s.onSetUpAgain).toHaveBeenCalledWith(ar);
       expect(s.onConnect).not.toHaveBeenCalled();
@@ -977,7 +977,7 @@ describe("ConnectSheet", () => {
       expect(query('[role="dialog"]')?.getAttribute("aria-label")).toBe("Update Slack");
       expect(query('[data-testid="connect-confirm-install-line"]')?.textContent).toBe(
         "Version 1.4.0 replaces the files in .agents/skills/slack. "
-          + "What you made with it stays as it is, and so do this space’s Secrets.",
+          + "Your work and this space’s Secrets stay unchanged.",
       );
       // The same words as before a first install, so a new ability is not a surprise.
       expect(query('[data-testid="connect-confirm-access-line"]')?.textContent).toContain("post a message and add a reaction");
@@ -1040,7 +1040,7 @@ describe("ConnectSheet", () => {
         "Octo uses Claude Code, which can’t set up tools yet. Choose another AI for Octo in Your AI, then connect Notion.",
       );
       expect(query('[data-testid="connect-confirm-stage"]')?.textContent).not.toMatch(
-        /Setup runs|Installed in|replaces the files|Setup will ask|access as Octo|Checking|Couldn’t check|Turn on/,
+        /Installed in|replaces the files|setup card|agent’s access|Checking|Couldn’t check|Turn on/,
       );
       expect(
         queryAll<HTMLButtonElement>('[data-testid="connect-confirm-stage"] button').map((button) => button.textContent?.trim()),

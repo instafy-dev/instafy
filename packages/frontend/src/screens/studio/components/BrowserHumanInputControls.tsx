@@ -175,7 +175,7 @@ export function BrowserHumanInputStatus(props: BrowserHumanInputOptions & Browse
         dialogAriaLabel="Take over browser" size="sm" gutter="responsive" layout="editor" data-browser-session-safe-zone="true">
         <StudioDialogBody scrollable>
           <Text as="h2" variant="subtitle" tone="primary">Take over the browser?</Text>
-          <Text as="p" variant="body" tone="muted" className="mt-2">Octo will pause so you can use the page. When you’re ready, choose <strong>Let Octo continue</strong> in the browser controls.</Text>
+          <Text as="p" variant="body" tone="muted" className="mt-2">Octo will pause. When ready, choose <strong>Let Octo continue</strong>.</Text>
           {state.error ? <InlineNotice tone="danger" appearance="inline" role="alert" className="mt-3">{state.error}</InlineNotice> : null}
           <div className="mt-5 flex flex-wrap justify-end gap-2">
             <Button type="button" preset="form" variant="ghost" isDisabled={state.busy !== null} onPress={state.dismissTakeOver} data-testid="browser-human-input-cancel">Keep Octo working</Button>

@@ -14,6 +14,7 @@ import {
   CONNECTOR_CATEGORIES,
   CUSTOM_SKILL_IMPORT,
   FEATURED_CONNECTOR_LIMIT,
+  PERSONAL_BROWSER_SETUP,
   filterConnectors,
   isConnectorAvailable,
   type Connector,
@@ -109,19 +110,19 @@ const SOON_TITLE = "Coming soon";
 // yet, so no line here may promise it.
 function needsLine({ name, plugin, auth }: SkillConnector): string {
   const count = plugin.settings.length;
-  if (auth?.kind === "oauth" && !count) return "Use a saved connection or sign in here before setup.";
+  if (auth?.kind === "oauth" && !count) return "Use a saved connection or sign in.";
   if (auth?.kind === "apiKey" && count === 1 && plugin.settings[0] === auth.setting &&
       typeof window !== "undefined" && window.instafyDesktop?.personalBrowserSavePrivateKey) {
-    return "If you need a key, Studio can guide you to it. Choose Save key in the private browser or paste it into the masked field.";
+    return "Choose Save key in the private browser or paste it into the masked field.";
   }
   if (count === 0) {
     return plugin.capabilities.browser === "personal"
-      ? "Use a private chat in Instafy Desktop. Choose This device and sign in on the site if asked. No API key is needed."
-      : "No account or API key is required.";
+      ? `${PERSONAL_BROWSER_SETUP} No API key needed.`
+      : "No account or key needed.";
   }
   // Not how many: some are for one way of signing in, or have a default.
-  const values = count === 1 ? `one value from ${name}` : `the values it needs from ${name}, one at a time`;
-  return `Setup will ask you for ${values}, in a card you paste into. A value you paste there is saved in this space\u2019s Secrets and never goes into a chat message.`;
+  const values = count === 1 ? `one value from ${name}` : `${name} settings one at a time`;
+  return `Enter ${values} in the setup card. Saved in this space’s Secrets, never in chat.`;
 }
 
 // Phones must not pop the keyboard when the sheet opens; only a fine pointer
@@ -435,7 +436,7 @@ function ConfirmStage({
         <Text as="p" variant="body" tone="secondary" role="status">Checking skill files…</Text>
       ) : state === "unavailable" ? (
         <Text as="p" variant="body" tone="secondary" role="status">
-          Couldn’t check the skill files. Make sure your machine is running and try again. If this keeps happening, reload Studio.
+          Couldn’t check the skill files. Make sure your machine is running. Retry or reload Studio.
         </Text>
       ) : state === "conflict" ? (
         <Text as="p" variant="body" tone="secondary">
@@ -444,7 +445,7 @@ function ConfirmStage({
         </Text>
       ) : state === "disabled" ? (
         <Text as="p" variant="body" tone="secondary">
-          Turn on {connector.name} in Skills, then come back here to run setup.
+          Turn on {connector.name} in Skills, then retry setup.
         </Text>
       ) : state === "incomplete" ? (
         <Text as="p" variant="body" tone="secondary">
@@ -454,7 +455,7 @@ function ConfirmStage({
         </Text>
       ) : installed && offer ? (
         <Text as="p" variant="body" tone="secondary" data-testid="connect-confirm-install-line">
-          You can send your message without changing the existing files for {connector.name}.
+          Send without changing your {connector.name} files.
         </Text>
       ) : installed && state !== "update" ? (
         <Text as="p" variant="body" tone="secondary" data-testid="connect-confirm-install-line">
@@ -470,14 +471,12 @@ function ConfirmStage({
           {state === "update" ? (
             <Text as="p" variant="body" tone="secondary" data-testid="connect-confirm-install-line">
               Version {plugin.version} replaces the files in <code className={CODE_CLASS}>{skillPath}</code>.
-              What you made with it stays as it is, and so do this space’s Secrets.
+              Your work and this space’s Secrets stay unchanged.
             </Text>
           ) : (
             <>
               <Text as="p" variant="body" tone="secondary" data-testid="connect-confirm-install-line">
-                {plugin.description} {offer
-                  ? "Instafy will set it up and continue your request in this chat."
-                  : "Setup runs here, in this chat."}
+                {plugin.description}{offer && " We’ll continue your request here after setup."}
               </Text>
               <Text as="p" variant="caption" tone="muted" data-testid="connect-confirm-needs-line">
                 {needsLine(connector)}

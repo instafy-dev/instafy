@@ -415,12 +415,12 @@ export function ActionRequestEntry({
     return (
       <ChatActionCard
         testId="browser-request-card"
-        title={<>Want help connecting to <span className="break-all" data-testid="browser-request-destination">{browserDestinations[0]}</span>?</>}
+        title={<>Want help with <span className="break-all" data-testid="browser-request-destination">{browserDestinations[0]}</span>?</>}
         description={shared
-          ? "I’ll guide you to settings in the shared browser. Others can watch. Sign in yourself and reveal keys only in your own private tab."
+          ? "Others can watch this browser. Sign in yourself. Reveal keys only in your own private tab."
           : browserRequest.setupUrl && window.instafyDesktop?.personalBrowserSetPrivateEntry
-          ? "Sign in yourself. Octo can continue once when you’re back on this site. Use Enter key privately to save the key without showing it to Octo."
-          : "I’ll guide you to settings in Instafy’s browser. Sign in yourself and reveal keys only in your own private tab."}
+          ? "Sign in yourself. Octo can resume once you return to this site. Choose Enter key privately to hide it from Octo."
+          : "Sign in yourself. Reveal keys only in your own private tab."}
         actions={[
           {
             id: open.id, label: "Yes, guide me", variant: "primary", onPress: () => void handlePress(open),
