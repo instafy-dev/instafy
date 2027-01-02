@@ -1142,6 +1142,21 @@ describe("ChatMessageContent", () => {
     }
   });
 
+  it("keeps the shimmer on the previous words until a code fence has content", async () => {
+    const render = (suffix: string) => act(async () => {
+      root.render(<MessageContent isReplyDraft content={"**Walking map for everyone**\n\n" + suffix} />);
+    });
+    for (const prefix of ["```text\n\n  ", "`", "``", "```", "```text\n", "~~~sh\n\t"]) {
+      await render(prefix);
+      expect(container.querySelector("pre")).toBeNull();
+      expect(container.querySelector("strong .chat-reply-tail")?.textContent).toBe("Walking map for everyone");
+    }
+    await render("```text\n\n  Start here");
+    expect(container.querySelector("code")?.textContent).toBe("\n  Start here");
+    expect(container.querySelector("code .chat-reply-tail")?.textContent).toBe("Start here");
+    expect(container.querySelectorAll(".chat-reply-tail")).toHaveLength(1);
+  });
+
   it("waits for the heading text before moving the shimmer to its line", async () => {
     for (const tail of ["#", "## ", "\n  ###### "]) {
       await act(async () => root.render(<MessageContent isReplyDraft content={`Afternoon sky.\n${tail}`} />));

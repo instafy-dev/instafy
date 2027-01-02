@@ -228,11 +228,11 @@ describe("useReplyDraftMessages", () => {
     expect(rendered[0].messages[0].content).toBe(text);
   });
 
-  it.each(["#", "\n## ", "-", "\n- **", "* "])("keeps the typing row until the first block has text (%j)", async marker => {
+  it.each(["#", "\n## ", "-", "\n- **", "* ", "```text\n\n  "])("keeps the typing row until the first block has text (%j)", async marker => {
     await act(async () => root.render(<Transcript messages={[]} activeRunIds={activeRuns} />));
     await act(async () => applyReplyDraftEvent(draftEvent({ seq: 1, text: marker })));
     expect(rendered.at(-1)).toEqual({ messages: [], draftingRunActive: false });
-    const text = marker.endsWith("**") ? marker + "Cycling" : marker.trimEnd() + " Cycling";
+    const text = marker.endsWith("**") ? marker + "Cycling" : marker + " Cycling";
     await act(async () => applyReplyDraftEvent(draftEvent({ seq: 2, text })));
     expect(rendered.at(-1)?.messages[0]?.content).toBe(text);
   });
