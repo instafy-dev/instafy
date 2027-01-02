@@ -134,6 +134,7 @@ export function BrowserHumanInputRow({ spaceHasTeammates, extraAction, ...props 
   const { state } = props;
   const sharedNote = spaceHasTeammates !== undefined && state.request && state.request.kind !== "cookies";
   const shown = letOctoContinueShown(props);
+  if (!shown && !sharedNote) return null;
   const title = state.busy === "continue" ? "Continuing…" :
     props.waitingForInput || state.request ? "Octo needs your help" : "You’re in control";
   return (

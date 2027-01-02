@@ -792,6 +792,10 @@ describe("Shared Browser view while Octo drives", () => {
       expect(continueButtons()).toHaveLength(0);
       expect(saysOctoIsStopping()).toBe(false);
     }
+    mocks.actions = [cookieNoticePause(1, PAUSE_RUN)];
+    await act(async () => root.render(<Host agentHolds={false} viewOnly compact pausedRunId={PAUSE_RUN} />));
+    await advance(100);
+    expect(pauseRow()).toBeNull();
     expect(server.sent).not.toContain("takeControl");
     expect(onContinue).not.toHaveBeenCalled();
   });
