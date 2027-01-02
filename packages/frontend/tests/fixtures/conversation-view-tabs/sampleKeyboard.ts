@@ -45,7 +45,10 @@ export function sampleKeyboard() {
   function sample() {
     const send = find("chat-send-button")?.getBoundingClientRect();
     const dock = find("mobile-chat-dock")?.getBoundingClientRect().height ?? 0;
-    if (innerWidth > portraitWidth) wide = true;
+    if (innerWidth > portraitWidth) {
+      wide = true;
+      if (wideKeyboard && !rapid && innerHeight < portraitWidth) failure ||= "landscape resized before rapid return";
+    }
     if ((send || wide || returns) && !closing.length) {
       if (dock > 0) failure ||= `navigation flashed (${dock}px, ${returns} completed turns)`;
       // WebKit can report portrait innerWidth while laying out the wide panel.

@@ -1753,7 +1753,8 @@ final class AppUITests: XCTestCase {
       waitForStudio(app)
     }
     let input = chatInputElement(app)
-    XCTAssertTrue(input.waitForExistence(timeout: 10))
+    // A cold hosted simulator can take over a minute to expose the embedded WebView.
+    XCTAssertTrue(input.waitForExistence(timeout: fixture ? 90 : 10), "Waiting for the chat composer")
     XCTAssertFalse(chatSendControlElement(app).exists)
     XCTAssertFalse(app.keyboards.firstMatch.exists)
     input.tap()
