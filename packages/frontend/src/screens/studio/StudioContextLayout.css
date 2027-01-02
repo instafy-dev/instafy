@@ -87,18 +87,18 @@
         animation-duration: 150ms;
       }
       & .chat-composer-form:has(.mobile-chat-dock) {
-        /* Keep the lead until the first growing frame to avoid a dip. */
-        transition: translate 90ms linear 60ms;
+        /* Use the bottom padding while WebKit is busy resizing. Let this
+           transform finish uninterrupted, then absorb it as the dock grows. */
+        transform: translate3d(0, 7px, 0);
+        translate: 0 -7px;
+        transition: transform 120ms cubic-bezier(.15, .43, .65, .82), translate 90ms linear 60ms;
       }
-      /* During a slow resize, use the draft's bottom padding to start moving.
-         Save the rest of the animation for when the web view has room. */
       &[data-dismiss-waiting] {
         &, & [data-testid="chat-panel-root"], & .chat-composer-form .mobile-chat-dock {
           animation-play-state: paused;
         }
         & .chat-composer-form:has(.mobile-chat-dock) {
-          translate: 0 6px;
-          transition: translate 30ms ease-out;
+          translate: none;
         }
       }
     }
