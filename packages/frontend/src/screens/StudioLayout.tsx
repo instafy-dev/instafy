@@ -249,7 +249,7 @@ function StudioLayoutInner() {
   const location = useLocation();
   const [searchRequest, setSearchRequest] = useState<StudioSearchRequest & { key: string } | null>(null);
   const navigate = useNavigate();
-  const { viewportHeightPx, rotating, rotationStartPx, dismissStartPx, keyboardMotion, keyboardOpen, previewKeyboardOpen } = useStudioViewportState({
+  const { viewportHeightPx, rotating, rotationStartPx, dismissStartPx, waitingForDismissResize, keyboardMotion, keyboardOpen, previewKeyboardOpen } = useStudioViewportState({
     trackKeyboard: showTouchBottomDock,
     // A wide landscape phone can already show the view tabs in its header.
     trackPreviewKeyboard: touchLikeInput,
@@ -1944,6 +1944,7 @@ function StudioLayoutInner() {
         className="studio-context-layout relative flex h-screen min-h-screen overflow-hidden bg-slate-50 dark:bg-[var(--color-studio-dark-canvas)]"
         data-keyboard-open={keyboardOpen || undefined}
         data-keyboard-moving={keyboardMotion}
+        data-dismiss-waiting={waitingForDismissResize}
         data-rotating={rotationStartPx ? (rotating ? "keyboard" : "return") : rotating}
         data-native-ios={Capacitor.getPlatform() === "ios" || undefined}
         data-preview-keyboard={previewKeyboardOpen ? (shortPreview ? "short" : "open") : undefined}

@@ -249,7 +249,7 @@ test("a late iPhone home inset cannot pull the draft back up after dismissal", a
   const { errors } = await openFixture(page, { width: 402, reopen: "studio" });
   for (const lag of [40, 184, 260, "still shrunk"] as const) {
     if (lag === "still shrunk") await page.setViewportSize({ width: 414, height: 551 });
-    const bottoms = await page.locator("#root").evaluate((root, lag) => {
+    const { bottoms, edges, paused } = await page.locator("#root").evaluate((root, lag) => {
       const shell = root.appendChild(document.createElement("div"));
       shell.className = "studio-context-layout";
       shell.dataset.nativeIos = "true";
@@ -259,6 +259,7 @@ test("a late iPhone home inset cannot pull the draft back up after dismissal", a
       panel.dataset.testid = "chat-panel-root";
       const form = panel.appendChild(document.createElement("div"));
       form.className = "chat-composer-form";
+      form.style.paddingBottom = "0.5rem";
       panel.style.height = "100%";
       const dock = form.appendChild(document.createElement("div"));
       dock.className = "mobile-chat-dock";
@@ -275,24 +276,35 @@ test("a late iPhone home inset cannot pull the draft back up after dismissal", a
       shell.style.removeProperty("transition");
       shell.style.setProperty("--studio-dismiss-start", "551px");
       shell.dataset.keyboardMoving = "closing";
+      if (lag === "still shrunk") shell.dataset.dismissWaiting = "true";
       delete shell.dataset.keyboardOpen;
       // The inset can return before WebKit gives the chat any extra height.
       panel.style.height = "calc(100% - 26px)";
       const inset = panel.getAnimations()[0];
       const animations = shell.getAnimations({ subtree: true });
-      return [0, 30, 75, 120, 150, 190, 230, 260].map(ms => {
+      const edges: number[] = [];
+      const bottoms = [0, 30, 75, 120, 150, 190, 230, 260].map(ms => {
         for (const motion of animations) {
           if (insetOnly && motion === inset) motion.currentTime = Math.max(0, ms - 40);
           else if (typeof lag === "number" && !insetOnly && motion === resize) motion.currentTime = ms + lag;
           else motion.currentTime = ms;
         }
-        return panel.getBoundingClientRect().height - dock.getBoundingClientRect().height;
+        const bottom = panel.getBoundingClientRect().height - dock.getBoundingClientRect().height;
+        edges.push(bottom - 8 + form.getBoundingClientRect().top - panel.getBoundingClientRect().top);
+        return bottom;
       });
+      const paused = animations.filter(a => a.playState === "paused").length;
+      return { bottoms, edges, paused };
     }, lag);
+    // The draft should start moving even when WebKit has yet to grow.
+    expect(edges[1]).toBeGreaterThan(edges[0] + 2);
+    expect(edges).toEqual([...edges].sort((a, b) => a - b));
     expect(bottoms).toEqual([...bottoms].sort((a, b) => a - b));
     expect(bottoms[0]).toBe(551);
     if (lag === "still shrunk") {
       expect(bottoms.at(-1)).toBe(551);
+      expect(Math.max(...edges)).toBeLessThan(551);
+      expect(paused).toBe(3);
       continue;
     }
     expect(bottoms[3]).toBeGreaterThan(551);

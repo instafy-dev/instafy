@@ -61,7 +61,7 @@
     }
     /* Give UIKit time to expand the web view past the old keyboard edge. */
     &[data-keyboard-moving="closing"] {
-      --keyboard-timing: 260ms cubic-bezier(.44, .07, .45, 1);
+      --keyboard-timing: 187ms cubic-bezier(.27, .37, .45, 1);
       /* WebKit can already have grown the viewport before restoring the dock.
          Start both from the last open layout on the same frame. */
       &:not([data-keyboard-open]) {
@@ -85,6 +85,21 @@
         overflow: clip;
         animation: studio-restore-dock var(--keyboard-timing);
         animation-duration: 150ms;
+      }
+      & .chat-composer-form:has(.mobile-chat-dock) {
+        /* Keep the lead until the first growing frame to avoid a dip. */
+        transition: translate 90ms linear 60ms;
+      }
+      /* During a slow resize, use the draft's bottom padding to start moving.
+         Save the rest of the animation for when the web view has room. */
+      &[data-dismiss-waiting] {
+        &, & [data-testid="chat-panel-root"], & .chat-composer-form .mobile-chat-dock {
+          animation-play-state: paused;
+        }
+        & .chat-composer-form:has(.mobile-chat-dock) {
+          translate: 0 6px;
+          transition: translate 30ms ease-out;
+        }
       }
     }
   }
