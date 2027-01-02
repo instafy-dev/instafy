@@ -797,6 +797,59 @@ test("full Git image builds share compilation and keep separate final stages", (
   }
 });
 
+test("runtime contract, Git and Origin source edits rebuild the binaries without invalidating the dependency cook", () => {
+  const file = read("docker/runtime/Dockerfile");
+  const steps = (stage) => dockerfileStage(file, stage)
+    .replace(/\\\n\s*/gu, " ").split("\n").map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"));
+  const chef = steps("chef");
+  const deps = steps("builder-deps");
+  const builder = steps("builder");
+  const copies = (stage) => stage.filter((line) => /^(?:COPY|ADD)\s/iu.test(line));
+  // A broad context copy would also bring implementation files into the cook.
+  assert.deepEqual(copies(chef), [
+    "COPY packages/runtime-agent/Cargo.toml packages/runtime-agent/Cargo.lock packages/runtime-agent/",
+    "COPY packages/runtime-contracts/Cargo.toml packages/runtime-contracts/build.rs packages/runtime-contracts/",
+    "COPY packages/openai-proxy-server/Cargo.toml packages/openai-proxy-server/Cargo.toml",
+    "COPY packages/git-service/Cargo.toml packages/git-service/",
+    "COPY packages/origin-http-server/Cargo.toml packages/origin-http-server/",
+    "COPY codex/codex-rs/ codex/codex-rs/",
+    "COPY codex/third_party/v8/ codex/third_party/v8/",
+    "COPY proto/ proto/",
+  ]);
+  assert.deepEqual(copies(deps).filter((line) => !line.startsWith("COPY --from=chef ")), [
+    "COPY scripts/fetch-rusty-v8.sh /src/scripts/fetch-rusty-v8.sh",
+    "COPY docker/runtime/cargo-config.toml /usr/local/cargo/config.toml",
+    "COPY docker/runtime/cargo-source-stamps.sh /usr/local/bin/cargo-source-stamps",
+  ]);
+  for (const pkg of ["packages/git-service", "packages/origin-http-server"]) {
+    assert.equal(fs.existsSync(path.join(repositoryRoot, pkg, "build.rs")), false,
+      `Include any new ${pkg} build script and its inputs in the dependency cook`);
+  }
+  for (const pkg of ["packages/runtime-contracts", "packages/git-service", "packages/origin-http-server"]) {
+    assert.ok(read(`${pkg}/src/lib.rs`).trim());
+    const stub = `RUN mkdir -p ${pkg}/src && : > ${pkg}/src/lib.rs`;
+    assertOrdered(chef.join("\n"), pkg, `COPY ${pkg}/Cargo.toml`, stub, "cargo chef prepare");
+    for (const [stage, copy, command] of [
+      [deps, `COPY --from=chef /src/${pkg} /src/${pkg}`, "cargo chef cook"],
+      [builder, `COPY ${pkg}/src/ ${pkg}/src/`, "cargo build"],
+    ]) {
+      assert.deepEqual(copies(stage).filter((line) => line.includes(pkg)), [copy]);
+      const run = stage.findIndex((step) => step.startsWith("RUN ") && step.includes(command));
+      assert.ok(stage.indexOf(copy) < run, command);
+      if (stage === builder) {
+        assertOrdered(stage[run], pkg, `test -s ${pkg}/src/lib.rs;`, "cargo-source-stamps prepare");
+        if (pkg === "packages/git-service") {
+          assertOrdered(stage[run], pkg, "test -s packages/git-service/src/policy.rs;", "cargo-source-stamps prepare");
+        }
+      }
+      const sources = stage[run].match(/cargo-source-stamps prepare "\$target" ([^;]+);/u);
+      assert.ok(sources?.[1].split(" ").includes(`/src/${pkg}`), pkg);
+      assertOrdered(stage[run], command, "cargo-source-stamps prepare", command, "cargo-source-stamps commit");
+    }
+  }
+});
+
 test("runtime Rust builds share one persistent target mount and release cooks also fill a layer", () => {
   const source = read("docker/runtime/Dockerfile");
   const instructions = (stage) =>
@@ -844,15 +897,17 @@ test("runtime Rust builds share one persistent target mount and release cooks al
 
   // The application build starts from the cooked layer.
   assert.equal(builder[0], "FROM builder-deps AS builder");
-  // The path crates reach the builder only through builder-deps, exactly as
-  // they were cooked; the builder copies only what runtime-agent compiles in,
-  // so its tests and README never rerun the Rust build.
+  // The builder replaces all three library stubs and adds the agent sources.
+  // No runtime-agent tests or README should invalidate the application build.
   for (const path of ["packages/runtime-contracts", "packages/openai-proxy-server", "packages/git-service", "packages/origin-http-server", "codex", "proto"]) {
     assert.ok(deps.includes(`COPY --from=chef /src/${path} /src/${path}`), path);
   }
   assert.deepEqual(
     builder.filter((line) => /^(?:COPY|ADD) /u.test(line)),
     [
+      "COPY packages/runtime-contracts/src/ packages/runtime-contracts/src/",
+      "COPY packages/git-service/src/ packages/git-service/src/",
+      "COPY packages/origin-http-server/src/ packages/origin-http-server/src/",
       "COPY packages/runtime-agent/Cargo.toml packages/runtime-agent/Cargo.lock packages/runtime-agent/",
       "COPY packages/runtime-agent/src/ packages/runtime-agent/src/",
       "COPY packages/runtime-agent/assets/instafy/ packages/runtime-agent/assets/instafy/",
