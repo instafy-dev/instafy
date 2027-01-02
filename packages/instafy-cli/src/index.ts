@@ -1324,6 +1324,7 @@ const automationsCreateCommand = automationsCommand
   .option("--timezone <tz>", "IANA timezone (e.g. America/New_York)")
   .option("--runtime-mode <mode>", "auto|hosted|existing (default: auto)")
   .option("--runtime-provider <id>", "Runtime provider id (optional)")
+  .option("--stop-when-resolved", "Let a private quiet check stop after the agent confirms resolution")
   .option("--max-skipped-runs <n>", "Allow a private quiet prompt to skip up to 0–7 scheduled checks (0 disables)")
   .option(
     "--silent-when-nothing-to-report",
@@ -1370,6 +1371,7 @@ automationsCreateCommand
         runtimeProvider: opts.runtimeProvider,
         silentWhenNothingToReport: opts.silentWhenNothingToReport,
         maxSkippedRuns: opts.maxSkippedRuns,
+        stopWhenResolved: opts.stopWhenResolved,
         resultVisibility: resolveResultVisibilityFlag(opts),
         paused: Boolean(opts.paused),
         project: resolveSpaceIdOption(opts),
@@ -1400,11 +1402,13 @@ const automationsUpdateCommand = automationsCommand
   .option("--timezone <tz>", "IANA timezone (e.g. America/New_York)")
   .option("--runtime-mode <mode>", "auto|hosted|existing")
   .option("--runtime-provider <id>", "Runtime provider id")
+  .option("--stop-when-resolved", "Let a private quiet check stop after the agent confirms resolution")
   .option("--max-skipped-runs <n>", "Allow a private quiet prompt to skip up to 0–7 scheduled checks (0 disables)")
   .option(
     "--silent-when-nothing-to-report",
     "Do not post a completion result or send a result notification when a successful run has no findings",
   )
+  .option("--no-stop-when-resolved", "Keep running after a finding")
   .option(
     "--no-silent-when-nothing-to-report",
     "Always post a completion result and send a result notification",
@@ -1444,6 +1448,7 @@ automationsUpdateCommand
         runtimeProvider: opts.runtimeProvider,
         silentWhenNothingToReport: opts.silentWhenNothingToReport,
         maxSkippedRuns: opts.maxSkippedRuns,
+        stopWhenResolved: opts.stopWhenResolved,
         resultVisibility: resolveResultVisibilityFlag(opts),
         controllerUrl: opts.serverUrl,
         accessToken: opts.accessToken,

@@ -3037,6 +3037,9 @@ pub(crate) async fn agent_message(
     let speaks = agent_message_can_drive_evaluation(message_type.as_deref(), Some(&metadata_value));
     let answers = speaks && !agent_message_is_said_along_the_way(&metadata_value);
     if evaluating && speaks {
+        if crate::automations::deferral::pending_resolution(&job_payload, content_trimmed) {
+            return Ok(Json(AgentMessageResponseBody { ok: true }));
+        }
         if crate::group_participation::is_group_participation_decline_sentinel(content_trimmed) {
             if !run_has_answered(&transaction, &project_id, run_id).await? {
                 record_agent_stayed_out(
@@ -4190,6 +4193,16 @@ pub(crate) async fn agent_complete(
     // answers what the job update below would refuse anyway.
     ensure_project_not_deleted(&transaction, &project_id, false, StatusCode::GONE).await?;
 
+    let mut summary = summary;
+    let resolved_wait = crate::automations::deferral::take_resolution(
+        &transaction,
+        job_uuid,
+        project_id,
+        runtime_uuid,
+        &mut summary,
+    )
+    .await?;
+
     // Resolve before marking the lease complete. The run snapshot, reply,
     // preview and notification must all use the same verified text.
     let summary = match summary {
@@ -4991,6 +5004,30 @@ pub(crate) async fn agent_complete(
                 assistant_message = Some(message_row);
             }
         }
+    }
+
+    // A card requesting input or a missing answer leaves the check running.
+    if resolved_wait
+        && crate::automations::deferral::adaptive(&job_payload)
+        && job_status == "completed"
+        && !file_conflict
+        && error_message
+            .as_deref()
+            .is_none_or(|error| error.trim().is_empty())
+        && assistant_message.is_some()
+        && !silent_completion
+        && !matches!(
+            evidence_role.as_deref(),
+            Some("lead" | "helper" | "discovery")
+        )
+        && !artifacts_value.as_array().is_some_and(|items| {
+            items
+                .iter()
+                .any(|a| a["kind"] == runtime_contracts::choice_question::ARTIFACT_KIND)
+        })
+        && summary_ref.is_some_and(|text| !text.trim().is_empty())
+    {
+        crate::automations::deferral::pause_resolved(&transaction, job_uuid).await?;
     }
 
     let goal_update = if let Some(conversation_id) = run_conversation_id {
@@ -7601,6 +7638,8 @@ fn build_agent_evaluation_preamble(metadata: &JsonValue, lane: bool) -> String {
     if reason == Some(crate::group_participation::AUTOMATION_NOTHING_TO_REPORT_REASON) {
         let mut instruction = concat!(
             "[Scheduled automation run — carry out the requested task normally. ",
+            "Monitoring, including tracking changes across runs, is read-only unless explicitly asked to write. ",
+            "Compare the source and earlier reports without creating tracking files. ",
             "If and only if the task succeeds and there is nothing worth reporting, ",
             "reply with exactly NO_RESPONSE and nothing else. Never use NO_RESPONSE ",
             "for an error or an incomplete check.]"
@@ -8777,6 +8816,7 @@ mod tests {
 
         assert!(preamble.contains("Scheduled automation run"));
         assert!(preamble.contains("nothing worth reporting"));
+        assert!(preamble.contains("read-only unless explicitly asked to write"));
         assert!(preamble.contains("Never use NO_RESPONSE for an error"));
         assert_eq!(preamble, build_agent_evaluation_preamble(&metadata, true));
     }

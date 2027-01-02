@@ -32,6 +32,7 @@ type AutomationRecord = {
   runtimeProvider: string | null;
   silentWhenNothingToReport: boolean;
   maxSkippedRuns: number;
+  stopWhenResolved: boolean;
   agent?: string;
   resultVisibility: "private" | "team";
   status: string;
@@ -65,6 +66,7 @@ export type AutomationsCreateOptions = AutomationsCommonOptions & {
   runtimeProvider?: string;
   silentWhenNothingToReport?: boolean;
   maxSkippedRuns?: string;
+  stopWhenResolved?: boolean;
   resultVisibility?: ResultVisibility;
   paused?: boolean;
 };
@@ -84,6 +86,7 @@ export type AutomationsUpdateOptions = AutomationsCommonOptions & {
   runtimeProvider?: string;
   silentWhenNothingToReport?: boolean;
   maxSkippedRuns?: string;
+  stopWhenResolved?: boolean;
   resultVisibility?: ResultVisibility;
 };
 
@@ -232,21 +235,26 @@ function selectedAgent(record: Record<string, unknown>): string | undefined {
   if (Array.isArray(handles) && handles.length === 1) return normalizeAgentHandle(handles[0]);
 }
 
-function applySkipLimit(body: Record<string, unknown>, raw?: string) {
-  if (raw === undefined) return;
-  if (!/^[0-7]$/.test(raw)) throw new Error("--max-skipped-runs must be an integer from 0 to 7.");
+function applyCheckOptions(body: Record<string, unknown>, options: AutomationsCreateOptions | AutomationsUpdateOptions) {
+  const { maxSkippedRuns, stopWhenResolved } = options;
+  if (maxSkippedRuns !== undefined) {
+    if (!/^[0-7]$/.test(maxSkippedRuns)) throw new Error("--max-skipped-runs must be an integer from 0 to 7.");
+    body.maxSkippedRuns = Number(maxSkippedRuns);
+  }
+  if (stopWhenResolved !== undefined) body.stopWhenResolved = stopWhenResolved;
   // A partial update may leave these fields unchanged. The controller checks the merged record.
-  if (raw !== "0" && (body.mode === "space_review" || body.resultVisibility === "team" ||
+  if ((body.maxSkippedRuns || stopWhenResolved) && (body.mode === "space_review" || body.resultVisibility === "team" ||
       body.silentWhenNothingToReport === false ||
       (body.scheduleKind !== undefined && body.scheduleKind !== "weekly" && body.scheduleKind !== "hourly"))) {
-    throw new Error("--max-skipped-runs requires a private hourly or weekly prompt with --silent-when-nothing-to-report.");
+    const flag = stopWhenResolved ? "--stop-when-resolved" : "--max-skipped-runs";
+    throw new Error(`${flag} requires a private hourly or weekly prompt with --silent-when-nothing-to-report.`);
   }
-  body.maxSkippedRuns = Number(raw);
 }
 
 function checkSavedOptions(payload: unknown, body: Record<string, unknown>, agent?: string) {
   const record = payload as Record<string, unknown> | null;
   if ((body.maxSkippedRuns !== undefined && record?.maxSkippedRuns !== body.maxSkippedRuns) ||
+      (body.stopWhenResolved !== undefined && record?.stopWhenResolved !== body.stopWhenResolved) ||
       (agent && (!record || selectedAgent(record) !== agent))) {
     throw new Error("The controller did not confirm the requested settings. The automation may have been saved. Check `instafy automations list` before retrying.");
   }
@@ -281,6 +289,7 @@ function normalizeAutomationRecord(input: unknown): AutomationRecord | null {
     runtimeProvider: toMaybeString(record.runtimeProvider),
     silentWhenNothingToReport: record.silentWhenNothingToReport === true,
     maxSkippedRuns: toMaybeNumber(record.maxSkippedRuns) ?? 0,
+    stopWhenResolved: record.stopWhenResolved === true,
     agent: selectedAgent(record),
     resultVisibility: record.resultVisibility === "team" ? "team" : "private",
     status: typeof record.status === "string" ? record.status : "active",
@@ -429,13 +438,14 @@ export async function automationsList(options: AutomationsCommonOptions & { incl
     const delivery = record.silentWhenNothingToReport ? " · findings only" : "";
     const agent = record.agent ? ` · @${record.agent}` : "";
     const skips = record.maxSkippedRuns ? ` · skip limit ${record.maxSkippedRuns}` : "";
+    const stop = record.stopWhenResolved ? " · stop when resolved" : "";
     const sharing =
       record.resultVisibility === "team"
         ? ` · ${kleur.cyan("team-visible")}`
         : "";
     console.log(`${kleur.bold(record.name)}  ${kleur.gray(record.id)}`);
     console.log(
-      `  ${schedule} · ${record.runtimeMode}${mode}${agent}${delivery}${skips}${sharing} · ${status} · next ${next}`,
+      `  ${schedule} · ${record.runtimeMode}${mode}${agent}${delivery}${skips}${stop}${sharing} · ${status} · next ${next}`,
     );
     if (record.lastError) {
       console.log(`  ${kleur.red(record.lastError)}`);
@@ -500,7 +510,7 @@ export async function automationsCreate(options: AutomationsCreateOptions) {
     if (!agent) throw new Error("--agent must be a single agent handle such as @octo.");
     body.metadata = { agentSelection: { active: [agent] } };
   }
-  applySkipLimit(body, options.maxSkippedRuns);
+  applyCheckOptions(body, options);
 
   if (scheduleKind === "once") {
     const runAt = options.runAt?.trim();
@@ -548,7 +558,7 @@ const UPDATE_FIELD_FLAGS =
   "--name, --prompt, --prompt-file, --schedule-kind, --run-at, --interval-hours, --days, --time, " +
   "--timezone, --runtime-mode, --runtime-provider, --silent-when-nothing-to-report, " +
   "--no-silent-when-nothing-to-report, --share-results, --no-share-results, " +
-  "--result-visibility, --max-skipped-runs";
+  "--result-visibility, --max-skipped-runs, --stop-when-resolved, --no-stop-when-resolved";
 
 function readUpdatePrompt(
   options: Pick<AutomationsUpdateOptions, "prompt" | "promptFile">,
@@ -669,7 +679,7 @@ function buildAutomationUpdateBody(
     body.resultVisibility = options.resultVisibility;
   }
 
-  applySkipLimit(body, options.maxSkippedRuns);
+  applyCheckOptions(body, options);
   return body;
 }
 

@@ -77,9 +77,12 @@ type AutomationDraft = {
   runtimeProvider: string;
   silentWhenNothingToReport: boolean;
   maxSkippedRuns: number;
+  stopWhenResolved: boolean;
   agentHandle: string | null;
   enabled: boolean;
 };
+
+const FIXED_SCHEDULE = { maxSkippedRuns: 0, stopWhenResolved: false };
 
 const WEEK_DAYS: Array<{ code: string; label: string; name: string }> = [
   { code: "mo", label: "Mo", name: "Monday" },
@@ -272,6 +275,7 @@ function draftFromAutomation(automation: ControllerAutomation): AutomationDraft 
     runtimeProvider: automation.runtimeProvider ?? "",
     silentWhenNothingToReport: automation.silentWhenNothingToReport,
     maxSkippedRuns: automation.maxSkippedRuns ?? 0,
+    stopWhenResolved: automation.stopWhenResolved ?? false,
     agentHandle: savedAgentHandle(automation),
     enabled: automation.status === "active",
   };
@@ -292,7 +296,7 @@ function emptyDraft(): AutomationDraft {
     runtimeMode: "auto",
     runtimeProvider: "",
     silentWhenNothingToReport: false,
-    maxSkippedRuns: 0,
+    ...FIXED_SCHEDULE,
     agentHandle: "",
     enabled: true,
   };
@@ -424,7 +428,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
       edited.scheduleKind === "once" && edited.runAtLocal === opened.runAtLocal;
     setDraft((prev) => {
       const next = { ...prev, ...change };
-      if (next.scheduleKind === "once") next.maxSkippedRuns = 0;
+      if (next.scheduleKind === "once") Object.assign(next, FIXED_SCHEDULE);
       return isOver && hasOldTime(next) !== hasOldTime(prev) ? { ...next, enabled: !hasOldTime(next) } : next;
     });
   };
@@ -471,11 +475,10 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
     : agents.find(({ handle }) => handle.toLowerCase() === (draft.agentHandle || defaultHandle));
   const otherAgents = agents.filter(({ handle }) => handle.toLowerCase() !== defaultHandle);
   const chooseAgent = !eventBased && !draft.id && otherAgents.length > 0;
-  const agentCanSkip = agent && !turnEngineAgentAiOf(agent.provider);
+  const agentCanAdjust = agent && !turnEngineAgentAiOf(agent.provider);
   // Owners can revoke a saved allowance even if the agent is unavailable.
-  const showSkipLimit = !eventBased && (!draft.id || ownPrompt) && draft.silentWhenNothingToReport &&
-    (draft.scheduleKind === "hourly" || draft.scheduleKind === "weekly") &&
-    draft.agentHandle !== null && (agentCanSkip || initialDraft.current.maxSkippedRuns > 0);
+  const quietRepeat = !eventBased && (!draft.id || ownPrompt) && draft.silentWhenNothingToReport &&
+    (draft.scheduleKind === "hourly" || draft.scheduleKind === "weekly") && draft.agentHandle !== null;
 
   const isSavedEventDraft = (item: ControllerAutomation) =>
     item.scheduleKind === "event" && item.mode === "prompt" && item.resultVisibility === "private" &&
@@ -526,8 +529,10 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
       const status: ControllerAutomationStatus = draft.enabled ? "active" : "paused";
 
       // A stale editor must not overwrite an owner's later timing choice.
-      const limit = (!draft.id || ownPrompt) && draft.maxSkippedRuns !== before.maxSkippedRuns
-        ? draft.maxSkippedRuns : undefined;
+      const permissions = !draft.id || ownPrompt ? {
+        ...(draft.maxSkippedRuns !== before.maxSkippedRuns && { maxSkippedRuns: draft.maxSkippedRuns }),
+        ...(draft.stopWhenResolved !== before.stopWhenResolved && { stopWhenResolved: draft.stopWhenResolved }),
+      } : {};
       let saved: ControllerAutomation | null = null;
       if (draft.id && eventBased) {
         // Support checks the exact prompt, including any final newline.
@@ -550,7 +555,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
         }
       } else if (draft.id) {
         saved = await controllerClient.automations.update({
-          ...(limit !== undefined && { maxSkippedRuns: limit }),
+          ...permissions,
           automationId: draft.id,
           name,
           promptText,
@@ -576,7 +581,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
         }
       } else {
         saved = await controllerClient.automations.create({
-          ...(limit !== undefined && { maxSkippedRuns: limit }),
+          ...permissions,
           ...(draft.agentHandle && { metadata: { agentSelection: { active: [draft.agentHandle] } } }),
           projectId: activeProjectId,
           name,
@@ -600,7 +605,9 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
       setEditorOpen(false);
       // Older controllers may accept creation and silently ignore new fields.
       // Refresh and close so retrying the form cannot create a duplicate.
-      if (limit !== undefined && saved?.maxSkippedRuns !== limit) {
+      if (permissions.stopWhenResolved !== undefined && saved?.stopWhenResolved !== permissions.stopWhenResolved) {
+        showStatus("Couldn’t confirm the automatic pause. Check the schedule in Automations.", "warning", 6000);
+      } else if (permissions.maxSkippedRuns !== undefined && saved?.maxSkippedRuns !== permissions.maxSkippedRuns) {
         showStatus("Couldn’t confirm the skip limit. Check the schedule in Automations.", "warning", 6000);
       } else if (!draft.id && draft.agentHandle && (!saved || savedAgentHandle(saved) !== draft.agentHandle)) {
         showStatus("Couldn’t confirm the selected agent. Check the schedule in Automations.", "warning", 6000);
@@ -687,7 +694,8 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
 
   // Reveal saved overrides on open. Editing the draft should leave the disclosure alone.
   const opened = initialDraft.current;
-  const showAdvanced = opened.runtimeMode !== "auto" || Boolean(opened.runtimeProvider.trim()) || opened.maxSkippedRuns > 0;
+  const showAdvanced = opened.runtimeMode !== "auto" || Boolean(opened.runtimeProvider.trim()) ||
+    opened.maxSkippedRuns > 0 || opened.stopWhenResolved;
   const scheduledSettings = !eventBased && (
     <>
       <div className="space-y-3">
@@ -780,7 +788,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
             projectId={activeProjectId}
             userId={userId}
             agent={agent}
-            maySkip={draft.maxSkippedRuns > 0}
+            maySkip={draft.maxSkippedRuns > 0 || draft.stopWhenResolved}
             value={draft.intervalHours}
             onChange={(intervalHours) => setDraft((prev) => ({ ...prev, intervalHours }))}
           />
@@ -798,7 +806,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
         <Checkbox
           isSelected={draft.silentWhenNothingToReport}
           onChange={(value) =>
-            setDraft((prev) => ({ ...prev, silentWhenNothingToReport: value, maxSkippedRuns: 0 }))
+            setDraft((prev) => ({ ...prev, silentWhenNothingToReport: value, ...FIXED_SCHEDULE }))
           }
           label="Only notify me when there’s something to report"
           description="Errors still appear."
@@ -825,19 +833,29 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
               data-testid="automation-timezone-input"
             />
           </Field>
-          {showSkipLimit ? (
+          {quietRepeat && (agentCanAdjust || opened.maxSkippedRuns > 0) ? (
             <Field label="After a quiet check" htmlFor={`${fieldId}-skip`}>
               <Select id={`${fieldId}-skip`} value={draft.maxSkippedRuns} disabled={saving}
                 onChange={(e) => setDraft((prev) => ({ ...prev, maxSkippedRuns: Number(e.target.value) }))}
                 data-testid="automation-max-skipped-runs">
                 <option value="0">Keep the schedule</option>
                 {Array.from({ length: 7 }, (_, index) => (
-                  <option key={index} value={index + 1} disabled={!agentCanSkip}>
+                  <option key={index} value={index + 1} disabled={!agentCanAdjust}>
                     {index === 0 ? "May skip 1 check" : `May skip up to ${index + 1} checks`}
                   </option>
                 ))}
               </Select>
             </Field>
+          ) : null}
+          {quietRepeat && (agentCanAdjust || opened.stopWhenResolved) ? (
+            <Checkbox
+              className="md:col-span-2"
+              label="Pause after a confirmed match"
+              data-testid="automation-stop-when-resolved"
+              isSelected={draft.stopWhenResolved}
+              isDisabled={saving || (!agentCanAdjust && !draft.stopWhenResolved)}
+              onChange={(stopWhenResolved) => setDraft((prev) => ({ ...prev, stopWhenResolved }))}
+            />
           ) : null}
         </div>
         <div className="grid gap-3 pt-3 md:grid-cols-2">
@@ -901,7 +919,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
                   const selected = agents.find(({ handle }) => handle === (agentHandle || defaultHandle));
                   setDraft((prev) => ({
                     ...prev, agentHandle,
-                    maxSkippedRuns: selected && !turnEngineAgentAiOf(selected.provider) ? prev.maxSkippedRuns : 0,
+                    ...(!selected || turnEngineAgentAiOf(selected.provider) ? FIXED_SCHEDULE : {}),
                   }));
                 }}>
                 <option value="">@{defaultHandle}</option>
@@ -1000,7 +1018,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
             </Text>
           </div>
         ) : (
-          <AutomationRunHistoryProvider projectId={activeProjectId} userId={userId} automations={sortedAutomations}>
+          <AutomationRunHistoryProvider projectId={activeProjectId} userId={userId} automations={sortedAutomations} refreshSchedules={refresh}>
           <div className="space-y-2">
             {sortedAutomations.map((automation) => {
               const intake = automation.supportIntake;

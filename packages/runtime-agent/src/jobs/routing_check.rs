@@ -1605,9 +1605,9 @@ mod tests {
     fn the_routing_input_is_byte_identical_to_its_pinned_hashes() {
         use sha2::{Digest, Sha256};
         const SHARED_START_SHA256: &str =
-            "fadef08d9251808a236d2c0a91883e3c147baf049e569eb618173ae31d89e950";
+            "40b8e3cbc24a0b0bc11b46efb6500cf4704dc98ce4b2159174ef17a91755aa6c";
         const CASE_PROMPTS_SHA256: &str =
-            "569180f73702083dfda157adcb0383b9dc23bee50ad49558267015370119d61a";
+            "a099be3c77485d79b78746d3b241f34a68e930b9f5fb40a621ebf46c3ca084d4";
         const COUNTS_LINE: &str = "History projection metadata (counts only):\n";
         let digest = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()));
         let without_counts = |prompt: &str| match prompt.split_once(COUNTS_LINE) {
@@ -1988,6 +1988,11 @@ mod tests {
         let section = super::super::browser_routing_section_for_search_state(written, false);
         let searching_first = super::super::browser_routing_section_for_search_state(written, true);
         let rules: &[(&str, &str, &[&str])] = &[
+            (
+                "For future alerts, monitoring a web page or waiting for a change, stay `direct` with `instafy-automations`.",
+                "direct",
+                &["watch-public-notice", "waiting-on-local-decision"],
+            ),
             (
                 "name the items, place or site this chat names (by name; a page a reply here linked, by address, whatever they call it)",
                 "browser",
