@@ -98,7 +98,7 @@
         }
         & .chat-composer-form:has(.mobile-chat-dock) {
           translate: 0 6px;
-          transition: translate 65ms linear;
+          transition: translate 30ms ease-out;
         }
       }
     }
