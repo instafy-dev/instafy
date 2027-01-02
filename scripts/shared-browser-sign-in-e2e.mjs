@@ -422,6 +422,16 @@ export async function runSharedBrowserSignInFixture() {
     assert.equal(prompts.length, 1, "The pause asked for no approval");
     assert.ok(!requests.includes("POST /session"), "Nothing was sent for the person");
 
+    // The cue has no readable page text and cannot intercept the person's first click.
+    const cueVisible = () => personPage.evaluate(() => {
+      const cue = globalThis.__instafyHumanInputHighlights?.[0]?.cue;
+      return !!cue?.isConnected && cue.inert && !cue.textContent && getComputedStyle(cue).pointerEvents === "none";
+    });
+    assert.ok(await cueVisible());
+    await personPage.locator('input[name="login"]').click();
+    assert.equal(await cueVisible(), false);
+    assert.ok(await personPage.locator('input[name="login"]').evaluate(input => input === document.activeElement));
+
     // The person signs in on the page.
     await personPage.locator('input[name="login"]').fill(PERSON_LOGIN);
     await personPage.locator('input[name="password"]').fill(PERSON_PASSWORD);

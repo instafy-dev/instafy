@@ -107,6 +107,24 @@ transactional producer, and matching controller/client templates. Never copy
 message text, logs, diagnostics, prompts, paths, secrets, or agent reasoning into
 the notification ledger or external envelope.
 
+### Browser pauses
+
+When a browser turn pauses for a manual step, its final reply can tell the
+person who started it where to continue. Tapping the push opens the matching
+chat. For Shared Browser, choose **Open Instafy's browser** in the chat.
+For Personal Browser, return to the original computer in Instafy Desktop.
+Opening the notification never grants control or resumes the agent.
+
+Only Web Push and APNs show these hints. In-app and local notifications on
+Desktop keep the ordinary reply text. Push delivery uses the existing
+conversation reply, its recipients and its preferences.
+The step itself sends no extra alert. Other participants get ordinary reply
+previews. With previews hidden, everyone gets generic text. The controller
+checks the structured pause again before delivery. A newer prompt, including
+automatic continuation, a Stop or ten minutes without a response ends the
+hint. The provider cannot queue the hint for later delivery. A banner already
+displayed by the OS can remain.
+
 ### Live preview groups
 
 The controller checks preview and conversation access before sending

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { policyScriptNames as benchmarkScripts } from "./benchmark-browser-playwright.mjs";
 import { cobrowsingFixtures, fixtureEnvironment, policyScriptNames, runTwoFixturesAtATime } from "./shared-browser-cobrowsing-e2e.mjs";
 
 test("co-browsing fixture browser and CLI receive only OS settings and disposable home", () => {
@@ -57,6 +58,7 @@ test("co-browsing fixture embeds the same policy scripts, in the same order, as 
   });
   assert.ok(embedded.length > 0);
   assert.deepEqual(policyScriptNames, embedded);
+  assert.deepEqual(benchmarkScripts, embedded);
 });
 
 // Octo's own tabs: scripts/shared-browser-agent-tabs-e2e.mjs, which the

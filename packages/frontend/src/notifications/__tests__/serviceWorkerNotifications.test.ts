@@ -151,6 +151,8 @@ describe("service-worker push transport simulation", () => {
   it.each([
     ["Group invitation", "You’re invited to a live group. Open the chat to join."],
     ["Group update", "Someone joined your live group."],
+    ["Octo paused", "Open Instafy's browser in this chat to continue."],
+    ["Octo paused", "Continue in Instafy Desktop on the computer where you started."],
     ["Instafy", "You have a new notification."],
   ])("restricts %s to static copy and sends only the canonical chat target to tabs", async (title, body) => {
     const w = worker({ visible: true });

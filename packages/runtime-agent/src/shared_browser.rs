@@ -85,6 +85,7 @@ const BROWSER_ACTION_POLICY_SCRIPT: &str =
     include_str!("../../browser-action-policy/actionPolicy.js");
 const BROWSER_PAGE_CAPTURE_SCRIPT: &str =
     include_str!("../../browser-action-policy/pageCapture.js");
+const BROWSER_HUMAN_INPUT_SCRIPT: &str = include_str!("../../browser-action-policy/humanInput.js");
 const BROWSER_FORM_SUBMISSION_SCRIPT: &str =
     include_str!("../../browser-action-policy/formSubmission.js");
 // The sites the web-research skill keeps link-only. Octo never opens them in
@@ -5427,11 +5428,12 @@ fn failed_step(stdout: &[u8]) -> Option<FailedStep> {
 
 fn embedded_shared_browser_script() -> String {
     format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{SHARED_BROWSER_APPROVAL_SCRIPT}\n{SHARED_BROWSER_SCRIPT}",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{SHARED_BROWSER_APPROVAL_SCRIPT}\n{SHARED_BROWSER_SCRIPT}",
         embedded_plain_script(BROWSER_REDACTION_SCRIPT),
         embedded_plain_script(BROWSER_ACTION_POLICY_SCRIPT),
         embedded_plain_script(BROWSER_PAGE_CAPTURE_SCRIPT),
         embedded_plain_script(BROWSER_FORM_SUBMISSION_SCRIPT),
+        embedded_plain_script(BROWSER_HUMAN_INPUT_SCRIPT),
         embedded_plain_script(BROWSER_LINK_ONLY_SCRIPT),
         embedded_link_only_sites(),
     )

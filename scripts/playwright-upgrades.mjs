@@ -183,11 +183,12 @@ export function browserImage(dockerfile, pin) {
 // credentials nor a GitHub Actions command file is available to the candidate.
 async function benchmark(pin, version, directory, image) {
   assert.ok(stable.test(version) && newer(version, pin), "Invalid benchmark version");
+  // Only the benchmark job checks out the fixture files.
+  const { policyScriptNames } = await import("./benchmark-browser-playwright.mjs");
   const assets = "packages/runtime-agent/assets/";
   for (const file of [
     "docker/runtime/install-browser-playwright.cjs", "scripts/benchmark-browser-playwright.mjs",
-    ...["redaction", "actionPolicy", "pageCapture", "formSubmission", "linkOnly"]
-      .map(name => "packages/browser-action-policy/" + name + ".js"),
+    ...policyScriptNames.map(name => "packages/browser-action-policy/" + name),
     ...["approval", "cli", "launcher"].map(name => assets + "shared-browser-" + name + ".js"),
     assets + "instafy/.agents/skills/instafy-web-research/references/link-only-sites.json",
   ]) {

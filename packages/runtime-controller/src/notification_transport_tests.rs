@@ -4,6 +4,7 @@ use httpmock::prelude::*;
 fn payload() -> PushNotificationPayload {
     PushNotificationPayload {
         alert: None,
+        browser_pause: None,
         event_id: Uuid::new_v4(),
         account_id: Uuid::new_v4(),
         title: "Instafy support".into(),
@@ -13,7 +14,7 @@ fn payload() -> PushNotificationPayload {
 }
 
 #[test]
-fn live_group_pushes_cannot_be_stored_by_providers_or_expose_internal_state() {
+fn live_pushes_cannot_be_stored_by_providers_or_expose_internal_state() {
     let client = reqwest::Client::new();
     let url = reqwest::Url::parse("https://push.example.com/test").unwrap();
     let mut message = payload();
@@ -25,26 +26,29 @@ fn live_group_pushes_cannot_be_stored_by_providers_or_expose_internal_state() {
         Uuid::new_v4()
     );
     let plain = serde_json::to_value(&message).unwrap();
-    message.alert = Some(Default::default());
-    assert_eq!(serde_json::to_value(&message).unwrap(), plain);
+    for (group, browser) in [(Some(Default::default()), None), (None, Some("shared"))] {
+        message.alert = group;
+        message.browser_pause = browser;
+        assert_eq!(serde_json::to_value(&message).unwrap(), plain);
 
-    let web = web_push_request(&client, &url, "jwt", "public", vec![], &message)
-        .build()
-        .unwrap();
-    assert_eq!(web.headers()["ttl"], "0");
-    let ios = apns_request(&client, &url, "jwt", "dev.instafy.test", &message)
-        .build()
-        .unwrap();
-    assert_eq!(ios.headers()["apns-expiration"], "0");
-    let body: serde_json::Value =
-        serde_json::from_slice(ios.body().unwrap().as_bytes().unwrap()).unwrap();
-    assert_eq!(
-        body,
-        json!({
-            "aps": {"alert": {"title": message.title, "body": message.body}},
-            "eventId": message.event_id, "accountId": message.account_id, "url": message.url,
-        })
-    );
+        let web = web_push_request(&client, &url, "jwt", "public", vec![], &message)
+            .build()
+            .unwrap();
+        assert_eq!(web.headers()["ttl"], "0");
+        let ios = apns_request(&client, &url, "jwt", "dev.instafy.test", &message)
+            .build()
+            .unwrap();
+        assert_eq!(ios.headers()["apns-expiration"], "0");
+        let body: serde_json::Value =
+            serde_json::from_slice(ios.body().unwrap().as_bytes().unwrap()).unwrap();
+        assert_eq!(
+            body,
+            json!({
+                "aps": {"alert": {"title": message.title, "body": message.body}},
+                "eventId": message.event_id, "accountId": message.account_id, "url": message.url,
+            })
+        );
+    }
 }
 
 #[test]
@@ -427,6 +431,7 @@ async fn notification_transport_db_final_preflight_rechecks_changes_during_prepa
     );
     let mut message = PushNotificationPayload {
         alert: None,
+        browser_pause: None,
         event_id: event,
         account_id: owner,
         title: "Instafy".into(),
@@ -443,6 +448,15 @@ async fn notification_transport_db_final_preflight_rechecks_changes_during_prepa
     )
     .await
     .is_ok());
+    // A prepared hint that no longer matches the event must retry as a regular reply.
+    message.browser_pause = Some("shared");
+    let stale =
+        revalidate_delivery_endpoint(&state, "web_push", endpoint, lease_token, &message, updated)
+            .await
+            .unwrap_err();
+    assert_eq!(stale.disposition, DeliveryDisposition::Transient);
+    assert_eq!(stale.code, "browser_pause_changed");
+    message.browser_pause = None;
     // A reclaimed job has an unexpired lease, but that must not authorize the
     // previous worker's prepared request. Only this exact attempt's token works.
     let stale_lease_token = lease_token;
