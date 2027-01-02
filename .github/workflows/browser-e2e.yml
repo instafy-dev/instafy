@@ -597,8 +597,18 @@ jobs:
       - name: Start disposable migrated Supabase and local authentication
         env:
           SUPABASE_BROWSER_TEST: "1"
+          SHARED_BROWSER_RUNNER: ${{ runner.environment }}
         run: |
-          pnpm supabase:up
+          case "$SHARED_BROWSER_RUNNER" in
+            github-hosted)
+              node --test scripts/start-shared-browser.test.mjs
+              node scripts/start-shared-browser.mjs profile
+              ;;
+            self-hosted)
+              pnpm supabase:up
+              ;;
+            *) exit 1 ;;
+          esac
       - name: Test fixture safety guards
         run: node --test scripts/browser-profile-e2e.test.mjs scripts/shared-browser-studio-e2e.test.mjs scripts/lib/sharedStudioProvider.test.mjs scripts/check-shared-browser-ci.test.mjs scripts/ensure-hosted-chromium-host.test.mjs
       - name: Exercise real Chromium and controller profile lifecycle
@@ -775,8 +785,18 @@ jobs:
       - name: Start disposable migrated Supabase and local authentication
         env:
           SUPABASE_BROWSER_TEST: "1"
+          SHARED_BROWSER_RUNNER: ${{ runner.environment }}
         run: |
-          pnpm supabase:up
+          case "$SHARED_BROWSER_RUNNER" in
+            github-hosted)
+              node --test scripts/start-shared-browser.test.mjs
+              node scripts/start-shared-browser.mjs studio
+              ;;
+            self-hosted)
+              pnpm supabase:up
+              ;;
+            *) exit 1 ;;
+          esac
       - name: Test fixture safety guards
         run: node --test scripts/browser-profile-e2e.test.mjs scripts/shared-browser-studio-e2e.test.mjs scripts/lib/sharedStudioProvider.test.mjs scripts/check-shared-browser-ci.test.mjs scripts/ensure-hosted-chromium-host.test.mjs
       - name: Exercise signed-in Studio launch, input, snapshot restore and clear

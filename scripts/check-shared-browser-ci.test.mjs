@@ -1,7 +1,7 @@
 import { withoutCargoCacheCompilerKey } from "./lib/cargoCacheCompilerKeyTestBaseline.mjs";
 import { withoutManualCiRouting } from "./lib/manualCiRoutingTestBaseline.mjs";
 import { assertMainOnlySave, assertNoPullRequestCacheSave, cacheStepRuns, CACHE_REFS, withoutMainOnlyCaches } from "./lib/mainOnlyCacheTestBaseline.mjs";
-import { HOSTED_CHROMIUM_STEP, PATH_RESOLVED_CMAKE, withoutSharedPrerequisiteTimeout } from "./lib/sharedBrowserPrerequisitesTestBaseline.mjs";
+import { HOSTED_CHROMIUM_STEP, PATH_RESOLVED_CMAKE, withoutSharedPrerequisiteTimeout, withoutSharedStartupOverlap } from "./lib/sharedBrowserPrerequisitesTestBaseline.mjs";
 import { withoutBrowserUiJobBudget, withoutBrowserUiParts } from "./lib/browserUiBudgetTestBaseline.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -207,11 +207,11 @@ test("only both Shared prerequisite steps allow ten minutes while network limits
   const previous = withoutSharedPrerequisiteTimeout("browser-e2e.yml", unsplit);
   assert.equal(previous.split(`${marker}        timeout-minutes: 5\n`).length - 1, 2);
   // Composite round trip: re-applying the budget, the PATH-resolved CMake and
-  // the hosted Chromium split in turn restores every current byte.
+  // the hosted Chromium split restores every byte before the startup overlap.
   assert.equal(previous.replaceAll(`${marker}        timeout-minutes: 5\n`, `${marker}        timeout-minutes: 10\n`)
     .replaceAll(PATH_RESOLVED_CMAKE[1], PATH_RESOLVED_CMAKE[0])
     .replaceAll(`${chromiumStep}${withDeps}${bindStep}`, `${chromiumStep}${selfHostedIf}${withDeps}${HOSTED_CHROMIUM_STEP}${bindStep}`)
-    .replaceAll(`${fixtureGuards}\n`, `${fixtureGuards} ${hostedGuard}\n`), unsplit);
+    .replaceAll(`${fixtureGuards}\n`, `${fixtureGuards} ${hostedGuard}\n`), withoutSharedStartupOverlap(unsplit));
   const install = "            sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install --yes --no-install-recommends cmake\n";
   for (const changed of [
     unsplit.replace(`${marker}        timeout-minutes: 10\n`, `${marker}        timeout-minutes: 11\n`),
@@ -359,13 +359,44 @@ function withoutPersonalElectronPreparation(source) {
   assert.equal(source.split(step).length - 1, 1);
   return source.replace(step, "");
 }
+test("only hosted Shared children overlap the exact runtime compile with the browser stack", () => {
+  for (const [job, lane] of [["shared-profile-lifecycle", "profile"], ["shared-studio", "studio"]]) {
+    const startup = section(job).split("      - name: Start disposable migrated Supabase and local authentication\n")[1].split("      - name: Test fixture safety guards")[0];
+    assert.ok(startup.includes('          SHARED_BROWSER_RUNNER: ${{ runner.environment }}\n'));
+    const shell = startup.split("        run: |\n")[1];
+    for (const runner of ["github-hosted", "self-hosted", "", "unexpected"]) {
+      const harness = 'node() { echo "node $*"; }\npnpm() { echo "pnpm $*"; }\n';
+      const result = spawnSync("bash", ["-euc", harness + shell], { encoding: "utf8", env: { SHARED_BROWSER_RUNNER: runner } });
+      if (runner === "github-hosted") {
+        assert.equal(result.status, 0);
+        assert.equal(result.stdout, `node --test scripts/start-shared-browser.test.mjs\nnode scripts/start-shared-browser.mjs ${lane}\n`);
+      } else if (runner === "self-hosted") {
+        assert.equal(result.status, 0);
+        assert.equal(result.stdout, "pnpm supabase:up\n");
+      } else {
+        assert.equal(result.status, 1);
+        assert.equal(result.stdout, "");
+      }
+    }
+  }
+});
+test("startup reversal rejects partial, misplaced or weakened setup", () => {
+  for (const edit of [
+    workflow.replace("start-shared-browser.mjs profile", "start-shared-browser.mjs studio"),
+    workflow.replace("node --test scripts/start-shared-browser.test.mjs", "true"),
+    workflow.replace('SHARED_BROWSER_RUNNER: ${{ runner.environment }}', "SHARED_BROWSER_RUNNER: github-hosted"),
+    workflow.replace("start-shared-browser.mjs studio", "start-shared-browser.mjs studio || true"),
+    workflow.replace("pnpm supabase:up", "true"),
+    workflow + "node scripts/start-shared-browser.mjs studio\n",
+  ]) assert.throws(() => withoutSharedStartupOverlap(edit));
+});
 test("only the two Shared startup steps select the browser-test profile; all previous workflow bytes remain", () => {
   const originalStartup = "      - name: Start disposable migrated Supabase and local authentication\n";
   const selectedStartup = `${originalStartup}        env:\n          SUPABASE_BROWSER_TEST: "1"\n`;
   assert.equal(workflow.split(selectedStartup).length - 1, 2);
   assert.equal((workflow.match(/SUPABASE_BROWSER_TEST/g) ?? []).length, 2);
   for (const job of jobs) {
-    if (job.script) assert.ok(section(job.key).includes(`${selectedStartup}        run: |\n          pnpm supabase:up\n`));
+    if (job.script) assert.ok(section(job.key, withoutSharedStartupOverlap(workflow)).includes(`${selectedStartup}        run: |\n          pnpm supabase:up\n`));
     else assert.doesNotMatch(section(job.key), /SUPABASE_BROWSER_TEST/u);
   }
   // Normalize only the explicit profile opt-ins. All commands, permissions,
@@ -424,7 +455,7 @@ test("the reviewed fixtures need no Edge Functions and retain their exact assert
 test("Shared startup omits only standalone migration-image preparation, retaining the full CLI stack", () => {
   assert.doesNotMatch(workflow, /instafy-image-cache|shared-browser-image-v1|ensure-supabase-postgres-image/u);
   for (const job of jobs.filter(job => job.script)) {
-    assert.ok(section(job.key).includes('SUPABASE_BROWSER_TEST: "1"\n        run: |\n          pnpm supabase:up\n'));
+    assert.ok(section(job.key, withoutSharedStartupOverlap(workflow)).includes('SUPABASE_BROWSER_TEST: "1"\n        run: |\n          pnpm supabase:up\n'));
   }
   assert.equal(createHash("sha256").update(withStandaloneMigrationImagePreparation(previousAggregateWorkflow())).digest("hex"),
     "48e8ed7ce8e931e7679290199102717cc65de943dcdc3eacf63b61eacacef2f1");

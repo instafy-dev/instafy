@@ -1730,6 +1730,22 @@ extra archive transfer/load/save leaves browser image pulls, compiler caches,
 authentication, assertions and teardown intact. Docker layers can overlap, so
 measure both complete cold child jobs before claiming an end-to-end speedup.
 
+On GitHub-hosted runners, each Shared child reserves the local stack ports
+before starting Supabase and compiling its locked runtime target in parallel.
+The profile build uses `--no-run`. Studio builds the runtime binary. If ports
+cannot be reserved, compilation stays in the normal fixture step. Self-hosted
+jobs keep serial startup. On hosted jobs, a failed or cancelled setup stops
+both child process groups before teardown. If a child fails or setup is
+interrupted, the runner tries to write a failed `result.json` at that lane's
+existing upload path. It records the lane, setup stage, elapsed time and an
+empty proof list. It never writes a browser pass or includes child output.
+A missing or unwritable receipt leaves the original failure in effect.
+The compiler receives the fixture's restricted environment.
+Both fixtures still resolve their own artifacts and run the
+complete journey after migration and the safety checks. Compare combined
+startup and fixture time, plus the full required gate, on matching cache hits
+and misses. A shorter fixture step alone can just reflect earlier compilation.
+
 Both children explicitly set `SUPABASE_BROWSER_TEST=1` only for startup. This
 fixed profile excludes **only Edge Runtime**, using `supabase start --exclude
 edge-runtime` on initial startup and the existing retry. Postgres, GoTrue, Kong,
