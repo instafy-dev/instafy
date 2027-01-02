@@ -251,6 +251,13 @@ describe("a message from the chat right after a browser turn", () => {
     );
   });
 
+  it("keeps a device-only request out of the open workspace browser", async () => {
+    const options = createOptions({ inputValue: "Check Gmail.", sharedBrowserActive: true, browserPrivacy: "private" });
+    expect(await submit(options)).toBe(false);
+    expect(options.performSubmit).not.toHaveBeenCalled();
+    expect(options.showStatus).toHaveBeenCalledWith(expect.stringContaining("This device"), "warning", 5500);
+  });
+
   it("sends a map with its other open resources directly after returning to Chat, without a picker action", async () => {
     const withNotes = openConversationFile(DEFAULT_CONVERSATION_SURFACES, { id: "file:brief.md", path: "brief.md" });
     const map = openConversationPreview(withNotes, { previewId: "lisbon-1234", title: "Lisbon" });

@@ -1,3 +1,4 @@
+import { hostsNamedIn } from "../browserRequest";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,7 +17,6 @@ import {
   claimBrowserAutoStart,
   conversationBrowserHostId,
   forgetBrowserAutoStartsForTests,
-  hostsNamedIn,
   isBrowserAutoStartDeclined,
   markBrowserAutoStartDeclined,
   namesUncheckableAddress,

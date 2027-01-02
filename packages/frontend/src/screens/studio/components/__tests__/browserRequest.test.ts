@@ -82,6 +82,23 @@ describe("browserRequestUnavailableReason", () => {
     expect(browserRequestUnavailableReason(request("auto"), { ...web, sharedUnavailable: true, personalAvailable: true })).toBeNull();
   });
 
+  it("only lets a personal browser guide open in a private one-person chat on this device", () => {
+    const desktop = { ...web, personalAvailable: true, browserPrivacy: "private" as const };
+    for (const task of ["Check my Gmail.", "Open Google Mail", "Open mail.google.com", "Open https://a.com https://b.com https://c.com https://MAIL.GOOGLE.COM/u/0"]) {
+      const card = { task, location: "device" as const };
+      expect(browserRequestUnavailableReason({ task, location: "auto" }, desktop)).toContain("This device");
+      expect(browserRequestUnavailableReason({ task, location: "workspace" }, desktop)).toContain("This device");
+      expect(browserRequestUnavailableReason(card, web)).toContain("desktop app");
+      expect(browserRequestUnavailableReason(card, { ...desktop, browserPrivacy: "group" })).toContain("private chat");
+      expect(browserRequestUnavailableReason(card, { ...desktop, browserPrivacy: "sharing" })).toContain("sharing");
+      expect(browserRequestUnavailableReason(card, { ...desktop, personalTurnsAllowed: false })).toContain("own AI");
+      expect(browserRequestUnavailableReason(card, desktop)).toBeNull();
+    }
+    for (const task of ["Open https://mail.google.com.example.org", "Find orders for shop@gmail.com", "Open the inbox"]) {
+      expect(browserRequestUnavailableReason({ task, location: "auto" }, web)).toBeNull();
+    }
+  });
+
   it("explains a card no browser here can open", () => {
     expect(browserRequestUnavailableReason(request("auto"), { ...web, sharedUnavailable: true }))
       .toBe("Instafy's browser is not available in this workspace.");

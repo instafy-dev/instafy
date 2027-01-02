@@ -12,7 +12,7 @@ import {
 } from "./browserSessionRuntimeEnsure";
 import { isAutomaticGoalStep } from "../../../conversations/conversationGoals";
 import { isBrowserNoticePrompt } from "./browserHandBack";
-import { browserRequestJobId } from "./browserRequest";
+import { browserRequestJobId, hostsNamedIn, ADDRESS_PATTERN } from "./browserRequest";
 import { getMessageType } from "./chatMessageMetadata";
 import { shouldDisplayChatMessage } from "./chatMessagePresentation";
 import type { BrowserTransport } from "./usePersonalBrowserBridge";
@@ -290,17 +290,6 @@ function hostedButton(
   };
 }
 
-const URL_PATTERN = /\bhttps?:\/\/[^\s<>"'`)\]]+/gi;
-// A bare host such as dashboard.stripe.com, not the domain of an email
-// address and not followed by more labels.
-const BARE_HOST_PATTERN =
-  /(^|[^a-z0-9@._-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63})(?=$|[^a-z0-9.-]|\.(?![a-z0-9]))/gi;
-const IPV4_PATTERN = /(^|[^0-9.])((?:\d{1,3}\.){3}\d{1,3})(?=$|[^0-9.]|\.(?![0-9]))/g;
-
-function normalizeHost(host: string): string {
-  return host.trim().toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
-}
-
 /**
  * Whether a browser is busy elsewhere, so a card waits for the person: an
  * agent run or another person controls Instafy's browser, or the browser on
@@ -325,29 +314,6 @@ export function browserAutoStartHeldByOther(input: {
  */
 export function browserAutoStartHeldByDraft(input: { draft: string }): boolean {
   return input.draft.trim().length > 0;
-}
-
-/**
- * Every host a text names: in http(s) addresses, as bare domains, and as
- * IPv4 addresses. Broader than the hosts a card shows, because an address
- * anywhere in a task is somewhere the browser may go.
- */
-export function hostsNamedIn(text: string): Set<string> {
-  const hosts = new Set<string>();
-  const add = (host: string) => {
-    const normalized = normalizeHost(host);
-    if (normalized) hosts.add(normalized);
-  };
-  for (const match of text.matchAll(URL_PATTERN)) {
-    try {
-      add(new URL(match[0]).hostname);
-    } catch {
-      // Not an address after all.
-    }
-  }
-  for (const match of text.matchAll(BARE_HOST_PATTERN)) add(match[2]!);
-  for (const match of text.matchAll(IPV4_PATTERN)) add(match[2]!);
-  return hosts;
 }
 
 // Address forms Studio cannot compare with what the person read, so a task
@@ -391,7 +357,7 @@ export function namesUncheckableAddress(text: string): boolean {
       IPV6_COMPRESSED_PATTERN.test(text) || IPV6_FULL_PATTERN.test(text) || namesUnicodeHost(text)) {
     return true;
   }
-  for (const match of text.matchAll(URL_PATTERN)) {
+  for (const match of text.matchAll(ADDRESS_PATTERN)) {
     const authority = match[0].replace(/^https?:\/\//i, "").split(/[/?#]/)[0] ?? "";
     if (NON_ASCII_PATTERN.test(authority)) return true;
     try {

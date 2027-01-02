@@ -14,7 +14,7 @@ ordinary files. It is not a plugin, and changing the plugin never touches it.
 
 | | Comes with the machine | Added to a space |
 | --- | --- | --- |
-| Today | Maps, Blender | Notion, FreeFinance, Instafy AR, Instafy Spatial |
+| Today | Maps, Blender | Gmail, Notion, FreeFinance, Instafy AR, Instafy Spatial |
 | Files | One copy per machine, beside the runtime | `.agents/skills/<name>/` in the space, saved with it |
 | How | Nothing to do | **Connect a tool**, or `/skills import <address>` in a chat |
 | Version | The one this release pins | The one Studio listed, or the one at the address, until somebody presses **Update** |
@@ -139,8 +139,9 @@ For one that Connect should list, you need Git, Node.js, pnpm and a checkout of 
    card drops a sentence with a word like store, saved, safe or password, and one that names a well-known product
    like Google when the folder's name does not (`google-mail` may, `gmail` may not).
 
-   Instafy takes no password, PIN or card number, not even an app password. A service that has nothing else gets
-   no plugin. People can sign in on its website in Instafy's browser, and Octo works there.
+   Instafy takes no password, PIN or card number, not even an app password. A browser-only guide can omit
+   `entry` and declare no settings. People sign in on the website themselves. The guide should
+   name the profile to use, what to do when signed out and which actions can change data.
 
    Declare one HTTPS settings address where people can sign in and find the key.
    Use a simple path without credentials, a port, a query or a fragment. A site that returns
@@ -218,6 +219,26 @@ For one that Connect should list, you need Git, Node.js, pnpm and a checkout of 
    ```bash
    pnpm --filter @instafy/frontend exec tsc --noEmit -p tsconfig.json
    ```
+
+## Browser-only guides
+
+In a private Desktop chat with your own AI, try “Hey please connect my Gmail for me”.
+You can also find Gmail in **Connect → Email and calendar**. Adding the guide installs
+instructions. It does not check the Google account. For a first check, ask Octo to search
+for a specific subject and show the result count without opening any messages.
+Choose **This device**, sign in if prompted and check the account shown on the site.
+Opening unread mail can mark it read. Reply suggestions stay in chat.
+
+The [Personal Browser](Browser-Profiles.md) keeps site data for the same Instafy account
+across spaces and restarts on this device. The plugin keeps no second mailbox cache.
+Google can require a new sign-in. Background runs have no attached Personal Browser.
+Use a reminder to come back and check together.
+
+A reviewed connector can set `personalBrowserOnly` with optional service aliases.
+For browser requests naming that service or its listed hosts, Studio checks the chosen
+browser, chat participants and tab sharing. This check can only stop a handoff. It cannot
+grant access, identify an unnamed destination or police navigation inside an open tab.
+The guide must still require the intended profile and stop when it cannot verify privacy.
 
 ## Optional sign-in support
 

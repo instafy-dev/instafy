@@ -439,6 +439,7 @@ const LEGACY_AUTOMATIONS_SHA256: &[&str] = &[
     "2668da7ef3b4c688bd5780f7f9af1a178aad59b9746daf43d0823eea963ab262", // v7
     "0a8b9af847f7fbb2b301f97910ce4420024176fd0d2bf2ab08e30ff880926fe0", // v8
     "3ddea65a56bf6204f64fca538d9058f8918ea413ebacc7d36142525a1c01a88f", // v9
+    "802a943686629f89350d8d67c17038bbbac4e3f885b44fc9f880fd390587f24b", // Before device-only browser guidance.
 ];
 const PERSISTENT_CONTEXTS_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -816,6 +817,7 @@ const LEGACY_BROWSER_AUTOMATION_SHA256: &[&str] = &[
     "bcd627f5ed2fa27f693b3b46b00761febdf5a21e6f8f0b063327398bb47f9dd3", // Before opt-in browser help for credentials.
     // Before distinguishing ongoing checks from interactive browsing.
     "5e400385fc74efeff19de70566d0cf66aa388b52b4f22b7beac9217bfad8386c",
+    "33eb2c3a126ab9ac157cbe64d7c86bbc5e1d461f313992345051832295abe0a8", // Before device-only browser guidance.
 ];
 /// What a turn with a shell reads of the browser skill only when it needs it: how to write a
 /// learned block for a site and the cues a run reports for one, the owner-local `observe` tool,
@@ -5148,6 +5150,7 @@ mod tests {
             "--max-skipped-runs N",
             "--stop-when-resolved",
             "even if they didn't ask for monitoring",
+            "Scheduled runs cannot use a device browser sign-in",
             "instafy web read --fresh",
             "For ongoing alerts leave that flag off",
             "Unless it is a space review, also say that each result appears in the automation's own chat",
