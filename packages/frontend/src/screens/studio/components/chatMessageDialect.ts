@@ -857,7 +857,9 @@ export function parseMessageContentBlocks(content: string, ownMessage = false, i
       const previous = pendingTable ?? pendingQuote ?? pendingList ?? blocks.at(-1);
       const marker = line.trimStart();
       if ((pendingParagraph || previous) && /^\*\*\d{1,3}[.)]?$/.test(marker)) break;
-      if (!pendingParagraph && previous?.kind === "heading" && /^1(?:[.)](?:[ \t]+\*{1,2})?)?$/.test(marker)) break;
+      const afterTitle = previous?.kind === "heading" ||
+        (previous?.kind === "paragraph" && /^\*\*[^*\n]+\*\*$/.test(previous.line));
+      if (!pendingParagraph && afterTitle && /^1(?:[.)](?:[ \t]+\*{1,2})?)?$/.test(marker)) break;
     }
     const heading = !ownMessage && line.match(/^ {0,3}(#{1,6})[ \t]+(.+)$/);
     if (heading) {
