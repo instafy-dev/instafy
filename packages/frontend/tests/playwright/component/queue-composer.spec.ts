@@ -302,6 +302,9 @@ test("a late iPhone home inset cannot pull the draft back up after dismissal", a
     expect(bottoms).toEqual([...bottoms].sort((a, b) => a - b));
     expect(bottoms[0]).toBe(551);
     if (lag === "still shrunk") {
+      // A cold iPhone can hold this size for 110 ms. Keep moving throughout.
+      expect(edges[2]).toBeGreaterThan(edges[1]);
+      expect(edges[3]).toBeGreaterThan(edges[2]);
       expect(bottoms.at(-1)).toBe(551);
       expect(Math.max(...edges)).toBeLessThan(551);
       expect(paused).toBe(3);
