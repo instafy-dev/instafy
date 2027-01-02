@@ -41,7 +41,8 @@ type RowObserver = {
 function createRowObserver(enabled: boolean): RowObserver {
   const rows = new Map<Element, { update: (visible: boolean) => void; measure: MeasureBody; enteredAt?: number }>();
   const recent = new Set<Element>();
-  const recentLimit = enabled && Capacitor.getPlatform() === "android" ? RECENT_ROW_LIMIT * 2 : RECENT_ROW_LIMIT;
+  const android = enabled && Capacitor.getPlatform() === "android";
+  const recentLimit = android ? RECENT_ROW_LIMIT * 2 : RECENT_ROW_LIMIT;
   let trimTimer: ReturnType<typeof setTimeout> | null = null;
   const trimRecent = (limit: number) => {
     while (recent.size > limit) {
@@ -72,9 +73,10 @@ function createRowObserver(enabled: boolean): RowObserver {
         const node = ordered[i];
         const rect = i === start.index ? start.rect : node.getBoundingClientRect();
         if (rect.top >= viewport.bottom) break;
-        // A pending trim can run before the intersection callback arrives.
-        recent.delete(node);
-        if (node.hasAttribute("data-chat-row-deferred")) rows.get(node)?.update(true);
+        // The timer may still be pending, or React may have queued the
+        // trim without updating the DOM yet. Protect both jump orders.
+        if (android) recent.delete(node);
+        if (android || node.hasAttribute("data-chat-row-deferred")) rows.get(node)?.update(true);
       }
     });
     // After narrowing the column, a jump to the end can reveal taller rows.

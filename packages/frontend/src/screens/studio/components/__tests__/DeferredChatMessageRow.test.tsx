@@ -279,7 +279,7 @@ describe("DeferredChatMessageRow", () => {
     expect(shells[15].dataset.chatRowDeferred).toBe("true");
   });
 
-  it("bounds the Android reversal window and trims only offscreen, unfocused rows after scrolling", async () => {
+  it.each(["before", "after"])("keeps the Android jump target when trimming %s the jump", async (order) => {
     const { Capacitor } = await import("@capacitor/core");
     vi.spyOn(Capacitor, "getPlatform").mockReturnValue("android");
     messages = Array.from({ length: 26 }, (_, index) => ({ ...messages[0], id: `row-${index}` }));
@@ -300,10 +300,13 @@ describe("DeferredChatMessageRow", () => {
     // Jump back just as the timer expires, before IntersectionObserver runs.
     for (const row of shells.slice(0, 2)) row.getBoundingClientRect = () => rect(rowWidth, rowHeight, -500);
     shells[2].getBoundingClientRect = () => rect(rowWidth, rowHeight, 240);
-    scroller.scrollTop = 0;
-    scroller.dispatchEvent(new Event("scroll"));
     shells[3].querySelector("button")!.focus();
-    await act(async () => { vi.advanceTimersByTime(1_000); });
+    await act(async () => {
+      if (order === "before") vi.advanceTimersByTime(1_000);
+      scroller.scrollTop = 0;
+      scroller.dispatchEvent(new Event("scroll"));
+      if (order === "after") vi.advanceTimersByTime(1_000);
+    });
     expect(shells[2].querySelector("button")).toBe(returning);
     expect(shells[3].contains(document.activeElement)).toBe(true);
     expect(container.querySelectorAll("[data-body]")).toHaveLength(14);
