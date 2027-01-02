@@ -83,6 +83,7 @@ export function useStudioViewportState({
     const viewport = window.visualViewport;
     const keyboardViewports = new Map<number, number>();
     let turnFromWidth: number | null = null;
+    let pendingLandscapeWidth: number | null = null;
     let hidePending = false;
     let chatKeyboard = false;
     let keyboard: NativeKeyboard | null = null;
@@ -117,6 +118,14 @@ export function useStudioViewportState({
         if (!valid || !Number.isFinite(scale) || (Math.abs(scale - 1) > 0.01 && !announcedAtFullSize)) keyboardOpen = false;
         else {
           const key = viewportKey();
+          // A full landscape frame can precede UIKit's keyboard hint. Until it
+          // arrives, use the normal expiring estimate for the open chat keyboard.
+          if (chatKeyboard && keyboardOpen && !hidePending && keyboard?.fullHeight === innerWidth &&
+            innerWidth > innerHeight && keyboardViewports.has(innerHeight) && hasFocusedTextEditor()) {
+            const target = keyboardViewports.get(innerWidth) ?? innerHeight / 2;
+            announce({ key, fullHeight: innerHeight, keyboardHeight: innerHeight - target });
+            return;
+          }
           if (keyboard?.key !== key) keyboard = null;
           // During dismissal WebKit can echo an intermediate height even
           // after restoring the full chat. Ignore that echo until did-hide.
@@ -130,7 +139,10 @@ export function useStudioViewportState({
           // height on dismissal. Only the layout viewport sets the baseline.
           const visibleHeight = window.innerHeight;
           const prediction = leadTimer !== null ? keyboard : null;
-          const closedHeight = prediction?.fullHeight ?? closedHeights.get(key) ?? visibleHeight;
+          // The first measured landscape frame may already exclude the keyboard.
+          const closedHeight = pendingLandscapeWidth === innerWidth
+            ? Math.min(window.screen.width, window.screen.height) || visibleHeight
+            : prediction?.fullHeight ?? closedHeights.get(key) ?? visibleHeight;
           if (prediction && "keyboardHeight" in prediction) {
             const target = closedHeight - offsetTop - prediction.keyboardHeight;
             if (target > 0) height = Math.min(height, target);
@@ -193,6 +205,17 @@ export function useStudioViewportState({
       let rotating = followsAnnouncedKeyboard && !keyboard &&
         window.screen.orientation?.type.startsWith("landscape") && innerHeight > innerWidth;
       let open = keyboardOpen;
+      // A stalled turn can outlast the normal announcement timeout. Keep the
+      // dock hidden only until the wide web view shrinks or the editor leaves.
+      if (pendingLandscapeWidth !== null) {
+        const target = keyboardViewports.get(pendingLandscapeWidth);
+        if (!hasFocusedTextEditor() || (innerWidth === pendingLandscapeWidth && innerHeight === target)) {
+          pendingLandscapeWidth = null;
+        } else if (!open && innerWidth === pendingLandscapeWidth) {
+          height = target ?? height;
+          open = true;
+        }
+      }
       // While WebKit still reports portrait, fit the keyboard immediately.
       // Rewrapping long history can block even the first transition frame.
       const fromWidth = turnFromWidth !== null && hasFocusedTextEditor() ? turnFromWidth : null;
@@ -261,6 +284,7 @@ export function useStudioViewportState({
         // WebKit can still report portrait on the first wide paint.
         document.activeElement?.closest(".studio-context-layout")?.toggleAttribute("data-keyboard-left", !!keyboardOnLeft);
         keyboardViewports.set(width, height);
+        if (chatKeyboard && hasFocusedTextEditor()) pendingLandscapeWidth = width;
         // A long chat may start rewrapping before the hide event arrives.
         if (turnFromWidth !== null) schedule();
         else if (width > window.innerWidth && !hidePending && keyboardHasShrunkView() && hasFocusedTextEditor()) {
@@ -273,6 +297,7 @@ export function useStudioViewportState({
     const onKeyboardWillShow = (event: Event) => {
       const height = Number((event as Event & { keyboardHeight?: unknown }).keyboardHeight);
       if (!Number.isFinite(height) || height <= 0) {
+        pendingLandscapeWidth = null;
         turnFromWidth = null;
         return announce(null);
       }
@@ -301,7 +326,7 @@ export function useStudioViewportState({
         : innerWidth === landscape && screen.orientation?.type.startsWith("portrait") ? portrait : null;
       const swapped = from !== null && keyboardViewports.has(from) && hasFocusedTextEditor();
       // UIKit can turn back before Capacitor applies the announced wide height.
-      const returningEarly = innerWidth === landscape && keyboardOpen &&
+      const returningEarly = innerWidth === landscape && (keyboardOpen || pendingLandscapeWidth === landscape) &&
         keyboardViewports.has(landscape) && keyboardViewports.has(portrait) && hasFocusedTextEditor();
       const shrunk = keyboardHasShrunkView();
       if (earlyHide && (swapped || returningEarly || shrunk)) {
@@ -324,6 +349,7 @@ export function useStudioViewportState({
       hidePending = false;
     };
     const onKeyboardWillHide = () => {
+      if (turnFromWidth === null || turnFromWidth === pendingLandscapeWidth) pendingLandscapeWidth = null;
       const key = viewportKey();
       // The queued native event can follow both the tap and the full resize.
       if (hidePending && keyboard?.key === key && "closingAtHeight" in keyboard) return;
