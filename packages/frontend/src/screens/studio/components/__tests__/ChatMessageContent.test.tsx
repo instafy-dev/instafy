@@ -1185,6 +1185,7 @@ describe("ChatMessageContent", () => {
 
   it.each([
     ["# Island birds", ["1", "1.", "1. ", "  1.", "1. **"], "1. Atlantic", "ol li"],
+    ["**36 walking stops**", ["1", "1.", "1. "], "1. Atlantic", "ol li"],
     ["Above the cliffs.", ["**1", "**11", "**11.", "**11. ", "  **11."], "**11. Atlantic", "p:last-child strong"],
   ] as const)("keeps the shimmer on %s until the numbered title has words", async (before, markers, title, selector) => {
     const render = (tail: string) => act(async () => {
@@ -1192,7 +1193,7 @@ describe("ChatMessageContent", () => {
     });
     for (const marker of markers) {
       await render(marker);
-      expect(container.textContent).toBe(before.replace(/^# /, ""));
+      expect(container.textContent).toBe(before.replace(/^# |^\*\*|\*\*$/g, ""));
       expect(container.querySelector(".chat-reply-tail")?.textContent).toBe(container.textContent);
     }
     await render(title);
