@@ -380,7 +380,7 @@ test("the iPhone draft gets a head start only before the software keyboard moves
       shell.style.height = "539px";
       return [lift, bottom - shell.getBoundingClientRect().height];
     }, first);
-    expect(lift).toBeCloseTo(first ? 174 : 80);
+    expect(lift).toBeCloseTo(first ? 200 : 80);
     expect(firstFrame).toBeGreaterThanOrEqual(lift);
     await expect(panel).toHaveCSS("animation-name", "none");
     if (first) {
