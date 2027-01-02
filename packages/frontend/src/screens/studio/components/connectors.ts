@@ -7,11 +7,9 @@ import { FreeFinanceMark, NotionMark, SlackMark } from "./connectorMarks";
 
 export type { ConnectorAuth };
 
-// The static, first-party, build-time Connect list. What a plugin is, from its
-// version to what it can change, comes from the plugin's own small file:
-// scripts/plugins.mjs writes it into pluginList.json. How Connect shows it
-// (name, mark, category, search words) is chosen here. Never fetched, never
-// merged with server data, never editable from the UI.
+// scripts/plugins.mjs checks the first-party manifests at their pinned commits.
+// Connect reads only this build's catalog. Installed files and model replies
+// can never register connectors, set branding or choose a sign-in method.
 
 // Section order in the browse sheet. Only categories with at least one
 // connector render.
@@ -40,6 +38,7 @@ type ConnectorBase = {
 
 type ProductConnectorBase = ConnectorBase & {
   category: ConnectorCategoryId;
+  order?: number;
   /**
    * Curated, not measured: a featured connector sits in the sheet's "Popular"
    * row, in the composer's Connect rows and, once it is available, as a chip
@@ -56,6 +55,13 @@ type ProductConnectorBase = ConnectorBase & {
 
 /** A plugin's row in pluginList.json: what its own small file says at `commit`. */
 export type ListedPlugin = {
+  capabilities: { browser?: "personal"; api?: true; view?: true };
+  connector: Omit<ProductConnectorBase, "id" | "mark" | "featured"> & {
+    icon?: keyof typeof marks;
+    featured?: boolean;
+    aliases?: readonly string[];
+    offer?: { phrases: readonly string[]; extensions?: readonly string[] };
+  };
   /** "owner/repo", and the plugin's folder in it. */
   repo: string;
   path: string;
@@ -76,10 +82,7 @@ export type ListedPlugin = {
 export type SkillConnector = ProductConnectorBase & {
   /** Reviewed by Studio and Desktop. A pack or model cannot choose a login method. */
   auth?: ConnectorAuth;
-  /** Require a personal tab and a private, one-person chat for browser cards naming this service. */
-  personalBrowserOnly?: { aliases?: readonly string[] };
-  /** Specific phrases or file suffixes that warrant offering setup at Send. */
-  offer?: { phrases: readonly string[]; extensions?: readonly string[] };
+  offer?: ListedPlugin["connector"]["offer"];
   kind: "skill";
   /** Its name, and its folder's name under .agents/skills. */
   skillName: string;
@@ -124,12 +127,15 @@ function pluginSource({ repo, path }: ListedPlugin, ref: string): string {
 
 const reviewedAuth: Readonly<Partial<Record<string, ConnectorAuth>>> = pluginAuth;
 
-/** What the list knows about a plugin. An arbitrary import never supplies an install target or branding. */
-function plugin(name: keyof typeof pluginList.plugins) {
-  const listed: ListedPlugin = pluginList.plugins[name];
-  const auth = reviewedAuth[name];
+const marks = { mail: Mail, cube: Cube, "cube-scan": CubeScan, freefinance: FreeFinanceMark, notion: NotionMark };
+
+// The generator validates the string literals that TypeScript widens in JSON.
+function plugin([id, listed]: [string, ListedPlugin]): SkillConnector {
+  const { name, icon, category, order, featured = false, region, keywords, linkHosts, offer } = listed.connector;
+  const auth = Object.hasOwn(reviewedAuth, id) ? reviewedAuth[id] : undefined;
   return {
-    id: name, kind: "skill" as const, skillName: name, plugin: listed,
+    id, kind: "skill", skillName: id, plugin: listed,
+    name, mark: icon ? marks[icon] : Puzzle, category, order, featured, region, keywords, linkHosts, offer,
     source: pluginSource(listed, listed.commit), secretNames: listed.settings,
     auth: auth?.kind === "apiKey" && !listed.settings.includes(auth.setting) ? undefined : auth,
   };
@@ -141,6 +147,7 @@ export const CUSTOM_SKILL_IMPORT: OtherConnector = {
 
 export const GITHUB_CONNECTOR: GithubConnector = {
   id: "github",
+  order: 30,
   name: "GitHub",
   mark: Github,
   kind: "github",
@@ -151,9 +158,11 @@ export const GITHUB_CONNECTOR: GithubConnector = {
   linkHosts: ["github.com"],
 };
 
-export const CONNECTORS: readonly Connector[] = [
+const products: ProductConnector[] = [
+  ...Object.entries(pluginList.plugins as Record<string, ListedPlugin>).map(plugin),
   {
     id: "slack",
+    order: 10,
     name: "Slack",
     mark: SlackMark,
     kind: "soon",
@@ -163,19 +172,10 @@ export const CONNECTORS: readonly Connector[] = [
     linkHosts: ["slack.com"],
     secretNames: ["SLACK_BOT_TOKEN"],
   },
-  // The card and Popular row both follow this order.
-  {
-    ...plugin("notion"),
-    name: "Notion",
-    mark: NotionMark,
-    category: "docs",
-    featured: true,
-    keywords: ["notes", "docs", "wiki", "database"],
-    linkHosts: ["notion.so", "notion.com"],
-  },
   GITHUB_CONNECTOR,
   {
     id: "discord",
+    order: 40,
     name: "Discord",
     mark: Discord,
     kind: "soon",
@@ -185,60 +185,12 @@ export const CONNECTORS: readonly Connector[] = [
     linkHosts: ["discord.com"],
     secretNames: ["DISCORD_BOT_TOKEN"],
   },
-  {
-    ...plugin("freefinance"),
-    name: "FreeFinance",
-    mark: FreeFinanceMark,
-    category: "finance",
-    featured: true,
-    region: "Austria",
-    keywords: ["bookkeeping", "accounting", "buchhaltung", "invoices", "uva"],
-    linkHosts: ["freefinance.at"],
-  },
-  {
-    ...plugin("instafy-ar"),
-    name: "Instafy AR",
-    offer: { phrases: ["in augmented reality", "create an ar model"] },
-    mark: CubeScan,
-    category: "design",
-    featured: false,
-    keywords: ["ar", "augmented reality", "3d", "glb", "usdz", "model", "scan", "measure"],
-  },
-  {
-    ...plugin("instafy-spatial"),
-    name: "Instafy Spatial",
-    offer: {
-      phrases: [
-        "room scan", "scanned room", "scan of my room", "scan of a room", "room i scanned",
-        "scanned my room", "scanned my living room", "scan of my apartment", "scanned my apartment",
-        "gaussian splat", "gaussian splatting", "gaussian ply", "try some furniture", "place furniture in my room",
-      ],
-      extensions: ["spz", "splat"],
-    },
-    mark: Cube,
-    category: "design",
-    featured: false,
-    keywords: ["room scan", "gaussian splat", "spz", "ply", "furniture", "layout", "3d", "spark", "guided tour", "exhibit"],
-  },
-  {
-    ...plugin("gmail"),
-    name: "Gmail",
-    mark: Mail,
-    category: "email",
-    featured: false,
-    keywords: ["email", "google mail", "inbox"],
-    linkHosts: ["mail.google.com"],
-    personalBrowserOnly: { aliases: ["google mail"] },
-  },
-  CUSTOM_SKILL_IMPORT,
 ];
 
-export function isProductConnector(connector: Connector): connector is ProductConnector {
-  return connector.kind !== "other";
-}
-
-/** Every product connector in list order; the paste link is not one. */
-export const PRODUCT_CONNECTORS: readonly ProductConnector[] = CONNECTORS.filter(isProductConnector);
+// Stable order keeps the card, Popular and Browse in sync.
+export const PRODUCT_CONNECTORS: readonly ProductConnector[] =
+  products.sort((a, b) => (a.order ?? 1000) - (b.order ?? 1000));
+export const CONNECTORS: readonly Connector[] = [...PRODUCT_CONNECTORS, CUSTOM_SKILL_IMPORT];
 export const SKILL_CONNECTORS: readonly SkillConnector[] = PRODUCT_CONNECTORS.filter(entry => entry.kind === "skill");
 
 /** True when the connector can be selected today. */

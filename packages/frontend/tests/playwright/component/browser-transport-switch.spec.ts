@@ -11,7 +11,8 @@ async function mount(page: Page, theme: "light" | "dark", rosterDelay = 0, fallb
   for (const [path, body] of Object.entries(browserSwitchBoundaries)) {
     if (path === "/src/sdk/instafy") continue;
     const matcher = path === "@novnc/novnc/lib/rfb"
-      ? /.*novnc.*\/lib\/rfb(?:\.js)?(?:\?.*)?$/
+      // Vite can serve the package path or its optimized @novnc_novnc_lib_rfb.js.
+      ? /@novnc[/_]novnc[/_]lib[/_]rfb(?:\.js)?(?:\?.*)?$/
       : `**${path}*`;
     await page.route(matcher, route => route.fulfill({ contentType: "application/javascript", body }));
   }

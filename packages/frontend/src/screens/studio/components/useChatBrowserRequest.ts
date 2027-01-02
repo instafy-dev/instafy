@@ -29,6 +29,7 @@ import {
   BROWSER_AUTO_STARTED_METADATA_KEY,
   BROWSER_CONTINUES_RUN_METADATA_KEY,
   BROWSER_HANDS_BACK_METADATA_KEY,
+  BROWSER_PERSONAL_ONLY_METADATA_KEY,
   BROWSER_REQUEST_OF_METADATA_KEY,
   browserRequestContinuation,
   BROWSER_CARD_SITES_METADATA_KEY,
@@ -44,6 +45,7 @@ import {
   isBrowserTurnPromptMetadata,
   isUnsentBrowserRequestNotice,
   macWindowBlockReason,
+  needsPrivateBrowser,
   readBrowserRequestOf,
   type BrowserGuideGuard,
   type BrowserLimitChoice,
@@ -545,6 +547,7 @@ export function useChatBrowserRequest(options: Options) {
     // Keep the original press, never a saved task to replay on a later open.
     // Retry of an already dispatched prompt has its own continuation rules.
     const guideKey = !autoStarted && request.credentialSetup && !extraMetadata ? key : null;
+    const privateOnly = transport === "personal" && needsPrivateBrowser(request);
     const setupUrl = guideKey && transport === "personal" && key.startsWith("job:") &&
       window.instafyDesktop?.personalBrowserSetPrivateEntry ? request.setupUrl : undefined;
     const active: PendingRequest = { guideKey, tabsReadSince };
@@ -562,7 +565,12 @@ export function useChatBrowserRequest(options: Options) {
             current.sharedHost?.heldByOther || current.auto?.presence?.remoteController))) {
         throw new BrowserRequestDropped();
       }
-      if (current.messages === checkedMessages) return;
+      // Personal Browser can still be enabling control after continueTask starts.
+      if (privateOnly) {
+        const reason = browserRequestUnavailableReason(request, hostOf(current));
+        if (reason) throw new Error(reason);
+      }
+      if (!guideKey || current.messages === checkedMessages) return;
       const card = unansweredCard(current.messages, key);
       if (!original || !card || card.id !== original.id || card.authorId !== original.authorId ||
           messageAgentHandle(card) !== originalAgent ||
@@ -697,7 +705,7 @@ export function useChatBrowserRequest(options: Options) {
           const followUp = browserFollowUpOf(sending, request, transport, routedJobId);
           if (goesOn && !followUp) throw new BrowserRequestDropped();
           const sent = await sending.continueTask(transport, browserRequestContinuation(request), {
-            ...(guideKey ? { assertGuideCurrent } : {}),
+            ...(guideKey || privateOnly ? { assertGuideCurrent } : {}),
             ...(setupUrl ? { guide: { guidedSetupUrl: setupUrl } } : {}),
             // The chat keeps the continuation as this one line; what it sends
             // is the task. A message Octo sent straight to the browser has the
@@ -712,10 +720,11 @@ export function useChatBrowserRequest(options: Options) {
             metadata: {
               ...(extraMetadata ?? {}),
               [BROWSER_REQUEST_OF_METADATA_KEY]: key,
+              ...(privateOnly ? { [BROWSER_PERSONAL_ONLY_METADATA_KEY]: true } : {}),
               // The person pressed a card that names its site: that press is
               // their OK for the site. A card Studio opened by itself is not.
               ...(autoStarted ? { [BROWSER_AUTO_STARTED_METADATA_KEY]: true } : {}),
-              ...(!autoStarted && destinations.length > 0 ? { [BROWSER_CARD_SITES_METADATA_KEY]: destinations } : {}),
+              ...(transport === "shared" && !autoStarted && destinations.length > 0 ? { [BROWSER_CARD_SITES_METADATA_KEY]: destinations } : {}),
               ...(request.continueBuilding ? { [BROWSER_HANDS_BACK_METADATA_KEY]: true } : {}),
               // So the runtime can carry that turn's approvals over.
               ...(followUp ? { [BROWSER_CONTINUES_RUN_METADATA_KEY]: followUp.runId } : {}),

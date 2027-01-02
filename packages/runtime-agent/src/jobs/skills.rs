@@ -3477,6 +3477,16 @@ mod tests {
                 ),
                 ("instafy-ar", "View in AR in my room", "Count the rows"),
                 (
+                    "gmail",
+                    "Hey please connect my Gmail for me",
+                    "Read my Outlook inbox",
+                ),
+                (
+                    "outlook",
+                    "Check my Outlook inbox",
+                    "Look up the weather outlook",
+                ),
+                (
                     "instafy-spatial",
                     "Place furniture in my room scan",
                     "Find a meeting room for Monday",

@@ -52,7 +52,7 @@ const TAKEN_SETTINGS = new Set(`
 `.trim().split(/\s+/u));
 const REPO = /^instafy-dev\/[A-Za-z0-9._-]+$/u;
 const REQUIRED = ["schema", "name", "version", "description", "license", "settings", "writes"];
-const KNOWN = new Set([...REQUIRED, "entry"]);
+const KNOWN = new Set([...REQUIRED, "entry", "capabilities", "connector"]);
 // Only a plugin that comes with the machine has these. "tree_sha256" says that it is one.
 const MACHINE_LINES = new Set(["skill", "engines", "bin", "activity", "env", "tools", "files", "bytes", "tree_sha256"]);
 // The same names as in packages/runtime-agent/src/skill_packs.rs: no plugin may ask the machine for them.
@@ -94,6 +94,44 @@ const CLAUDE_ADDRESS = `its address has the word "claude" in it: an import adds 
 function isShownText(value, most) {
   return typeof value === "string" && value !== "" && value.trim() === value && [...value].length <= most
     && !/[\p{C}\p{Zl}\p{Zp}\u2014<>`[\]]|https?:|www\./iu.test(value);
+}
+
+// Imported files never register connectors. Only the pinned, reviewed row reaches Studio.
+function checkPresentation({ connector: card, capabilities: caps, tree_sha256: machine }, expect) {
+  const shape = (value, keys) => isObject(value) && Object.keys(value).every(key => keys.includes(key));
+  const terms = (values, valid = word => isShownText(word, 64) && word === word.toLowerCase()) =>
+    Array.isArray(values) && values.length > 0 && values.length <= 32 &&
+    values.every(valid) && new Set(values).size === values.length;
+  if (caps !== undefined) {
+    expect(shape(caps, ["browser", "api", "view"]) && Object.keys(caps).length > 0 &&
+      (caps.browser === undefined || caps.browser === "personal") &&
+      (caps.api === undefined || caps.api === true) && (caps.view === undefined || caps.view === true),
+    '"capabilities" accepts browser: "personal", api: true and view: true');
+  }
+  if (card === undefined) {
+    expect(!caps?.browser, "personal browsing needs a connector with linkHosts");
+    return;
+  }
+  expect(!machine && !!caps, "only an installable plugin with capabilities can declare a connector");
+  const fields = ["name", "category", "icon", "keywords", "order", "featured", "region", "linkHosts", "aliases", "offer"];
+  if (!shape(card, fields)) return expect(false, '"connector" must contain only known display fields');
+  const { name, category, icon, keywords, order, featured, region, linkHosts, aliases, offer } = card;
+  expect(isShownText(name, 48) && terms(keywords) && ["chat", "docs", "code", "finance", "design", "email", "files"].includes(category),
+    "connector needs a display name, category and lowercase keywords");
+  expect(icon === undefined || ["mail", "cube", "cube-scan", "freefinance", "notion"].includes(icon), "unknown connector icon");
+  expect((order === undefined || (Number.isInteger(order) && order > 0 && order < 1000)) &&
+    (featured === undefined || typeof featured === "boolean") &&
+    (region === undefined || isShownText(region, 48)), "invalid connector order, featured flag or region");
+  if (caps?.browser || linkHosts !== undefined) {
+    expect(terms(linkHosts, host => typeof host === "string" && host.length <= 253 &&
+      /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/u.test(host)), "connector needs bare lowercase linkHosts");
+  }
+  expect(aliases === undefined || (caps?.browser && terms(aliases)), "aliases must be lowercase names for private browsing");
+  if (offer !== undefined) {
+    expect(shape(offer, ["phrases", "extensions"]) && terms(offer.phrases) &&
+      (offer.extensions === undefined || terms(offer.extensions, ext => typeof ext === "string" && /^[a-z0-9]{1,16}$/u.test(ext))),
+    "connector offer needs lowercase phrases and optional file extensions");
+  }
 }
 
 function tableCells(line) {
@@ -187,6 +225,7 @@ export function checkPlugin(files, name) {
   for (const key of REQUIRED) expect(Object.hasOwn(manifest, key), `${MANIFEST}: "${key}" is missing`);
   if (problems.length > 0) return { manifest, problems };
 
+  checkPresentation(manifest, expect);
   const { entry, settings, writes } = manifest;
   expect(manifest.schema === 1, `"schema" must be 1`);
   expect(NAME.test(name) && manifest.name === name, `"name" must be the folder's name, ${JSON.stringify(name)}, in small letters, digits and dashes`);
@@ -377,9 +416,11 @@ function readRow(directory, name, { repo, path: folder }, commits, commit) {
   if (at < 0) throw new PluginError(`${commit} is not a commit on the main branch of ${repo} that changed ${folder}`);
   const { manifest, files, earlier, older } = readVersion(directory, name, { repo, path: folder }, commit, commits.slice(at + 1));
   if (manifest.tree_sha256 !== undefined) throw new PluginError(`${name} comes with the machine, as its "tree_sha256" says, so it gets a pin and no row in this list`);
-  const { version, description, license, entry, settings, writes } = manifest;
+  const { version, description, license, entry, settings, writes, capabilities, connector } = manifest;
+  if (["github", "other", "slack", "discord"].includes(name)) throw new PluginError(`${name} is already a Studio action`);
+  if (!connector || !capabilities) throw new PluginError(`${name} needs a connector and capabilities before it can be listed`);
   return {
-    repo, path: folder, commit, version, description, license, ...(entry === undefined ? {} : { entry }), settings, writes,
+    repo, path: folder, commit, version, description, license, ...(entry === undefined ? {} : { entry }), settings, writes, capabilities, connector,
     files: Object.fromEntries(files), older: Object.fromEntries([...older].map(([file, ids]) => [file, [...ids]])), earlier,
   };
 }

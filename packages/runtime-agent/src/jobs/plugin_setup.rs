@@ -3,6 +3,17 @@
 
 use super::{JobMessage, JsonValue, LeaseJob, json};
 
+// Only forward canonical public IDs. Never turn arbitrary text into a different skill's name.
+pub(super) fn valid_id(id: &str) -> bool {
+    id.len() <= 64
+        && id.split('-').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+}
+
 pub(super) fn catalog(job: &LeaseJob) -> Option<Vec<String>> {
     let ids = job.payload["metadata"]["pluginSetupCatalog"].as_array()?;
     if !(1..=64).contains(&ids.len()) {
@@ -13,15 +24,7 @@ pub(super) fn catalog(job: &LeaseJob) -> Option<Vec<String>> {
     let mut catalog = Vec::with_capacity(ids.len());
     for id in ids {
         let id = id.as_str()?;
-        if id.len() > 64
-            || !id.split('-').all(|part| {
-                !part.is_empty()
-                    && part
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-            })
-            || catalog.iter().any(|other| other == id)
-        {
+        if !valid_id(id) || catalog.iter().any(|other| other == id) {
             return None;
         }
         catalog.push(id.to_owned());

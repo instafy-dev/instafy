@@ -18,6 +18,8 @@ const SMALL_FILE = {
   schema: 1, name: NAME, version: "1.0.0", license: "MIT", entry: "order.mjs",
   description: "Collect what everyone wants and put it in one order.",
   settings: ["SHOP_API_KEY"], writes: ["Fill the shop's basket"],
+  capabilities: { api: true },
+  connector: { name: "Group Order", category: "chat", keywords: ["lunch"] },
 };
 
 function guide(settings = SMALL_FILE.settings) {
@@ -40,6 +42,7 @@ const asBytes = (files) => new Map(Object.entries(files).map(([file, text]) => [
 /// The files of a plugin that comes with the machine.
 function shipped(change = {}, more = {}) {
   const machine = {
+    connector: undefined,
     skill: "SKILL.md", engines: { node: ">=22" }, bin: { order: "order.mjs" }, env: ["SHOP_*"],
     activity: { order: { "*": { live: "Ordering", role: "quiet" } } },
   };
@@ -51,6 +54,19 @@ function shipped(change = {}, more = {}) {
 function problemsOf(files) {
   return checkPlugin(asBytes(files), NAME).problems;
 }
+
+test("only reviewed data can describe a private browser connector", () => {
+  const capabilities = { browser: "personal" };
+  const connector = { ...SMALL_FILE.connector, linkHosts: ["orders.example"], aliases: ["lunch shop"] };
+  const guide = (card, caps = capabilities) => problemsOf(plugin({ connector: card, capabilities: caps }));
+  assert.deepEqual(guide(connector), []);
+  assert.match(guide(connector, { browser: "workspace" }).join(), /capabilities/);
+  assert.match(guide({ ...connector, auth: { kind: "oauth" } }).join(), /display fields/);
+  for (const linkHosts of [[], undefined, ["*.example"], ["shop.example/path"]]) {
+    assert.match(guide({ ...connector, linkHosts }).join(), /linkHosts/);
+  }
+  assert.match(guide({ ...connector, offer: { phrases: [""] } }).join(), /offer/);
+});
 
 test("a complete plugin has no problems, with and without settings, changes and a script", () => {
   assert.deepEqual(problemsOf(plugin()), []);

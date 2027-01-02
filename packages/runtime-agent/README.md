@@ -250,7 +250,7 @@ before `/skills update` deletes the old folder on `--overwrite` and refuses the 
 The optional offline tests check imports and skill hints on direct writes and restored chats.
 Set `INSTAFY_SKILL_PACKS_DIR` to an installed pack directory containing `interactive-map/`
 and `instafy-blender/`. Set `INSTAFY_TEST_SKILL_IMPORTS` to a folder containing the complete
-`notion/`, `freefinance/`, `instafy-spatial/` and `instafy-ar/` directories from the companion repositories.
+`notion/`, `freefinance/`, `gmail/`, `outlook/`, `instafy-spatial/` and `instafy-ar/` directories from the companion repositories.
 With Node 22+ on PATH, choose the test for the installed Maps guide.
 
 - For legacy Maps 0.1.43, run `cargo test --locked --lib legacy_skill_routes_smoke -- --ignored`.
