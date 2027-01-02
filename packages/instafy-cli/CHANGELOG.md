@@ -1,5 +1,12 @@
 # @instafy/cli
 
+## 0.7.4
+
+### Patch Changes
+
+- 33c2bd1: Choose a saved agent when creating a private prompt automation. Compare saved prompts with `automations list --json --include-prompts`. Allow quiet runs to request skipping a limited number of scheduled checks.
+- 8f032e9: Use `--stop-when-resolved` to let a private recurring check stop after its agent verifies and reports the requested outcome.
+
 ## 0.7.3
 
 ### Patch Changes
