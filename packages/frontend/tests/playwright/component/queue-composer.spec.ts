@@ -276,7 +276,8 @@ test("a late iPhone home inset cannot pull the draft back up after dismissal", a
       shell.style.setProperty("--studio-dismiss-start", "551px");
       shell.dataset.keyboardMoving = "closing";
       delete shell.dataset.keyboardOpen;
-      if (lag !== "still shrunk") panel.style.height = "calc(100% - 26px)";
+      // The inset can return before WebKit gives the chat any extra height.
+      panel.style.height = "calc(100% - 26px)";
       const inset = panel.getAnimations()[0];
       const animations = shell.getAnimations({ subtree: true });
       return [0, 30, 75, 120, 150, 190, 230, 260].map(ms => {
