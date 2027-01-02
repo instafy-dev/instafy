@@ -3,7 +3,24 @@ import { currentAccountSlot, isCurrentAccountSelected, storedAccount } from "../
 import { getAppRouter } from "../navigation/appRouterBridge";
 import { announceNotificationReceived, NOTIFICATION_NAVIGATE_EVENT, NOTIFICATION_RECEIVED_EVENT, routeNotificationClick } from "./notificationPresentation";
 import { getNotificationSession } from "./notificationSession";
-import { parseNotificationClickUrl } from "./notificationContract";
+import { buildNotificationClickUrl, parseNotificationClickUrl, UUID_PATTERN } from "./notificationContract";
+
+// A retained login is a candidate only while Studio has a guard for unsaved work.
+// Resolve it again on activation. A probe never reserves a login for a later click.
+type RetainedClick = (accountId: string) => ((path: string) => void) | undefined;
+let retainedClick: RetainedClick | undefined;
+export function registerRetainedNotificationClick(handler: RetainedClick) {
+  retainedClick = handler;
+  return () => { if (retainedClick === handler) retainedClick = undefined; };
+}
+
+function retainedActivation(event: MessageEvent) {
+  const accountId = event.data?.accountId;
+  if (!event.isTrusted || event.origin !== window.location.origin || typeof ServiceWorker === "undefined" ||
+    !(event.source instanceof ServiceWorker) || event.source.scriptURL !== new URL("/sw.js", window.location.origin).href ||
+    typeof accountId !== "string" || !UUID_PATTERN.test(accountId)) return;
+  return retainedClick?.(accountId.toLowerCase());
+}
 
 type ListenerHandle = { remove: () => Promise<void> };
 export function installNotificationActionListeners(): () => void {
@@ -26,14 +43,22 @@ export function installNotificationActionListeners(): () => void {
     const owner = getNotificationSession();
     if (!disposed && owner && payload?.accountId === owner.userId) announceNotificationReceived(owner.userId, payload.url);
   };
-  const onMessage = ({ data, ports }: MessageEvent) => {
+  const onMessage = (event: MessageEvent) => {
+    const { data, ports } = event;
     if (data?.type === NOTIFICATION_RECEIVED_EVENT) receive(data);
     if (data?.type === "instafy:notification-owner") {
       const session = getNotificationSession();
-      const owner = !isCurrentAccountSelected() ? null
-        : session ? (session.userId === data.accountId ? "match" : null)
-          : storedAccount(currentAccountSlot) ? null : "signed-out";
+      let owner: string | null = null;
+      if (isCurrentAccountSelected()) {
+        if (!session) owner = storedAccount(currentAccountSlot) ? null : "signed-out";
+        else if (session.userId === data.accountId) owner = "match";
+        else if (retainedActivation(event)) owner = "retained";
+      }
       ports[0]?.postMessage(owner);
+    }
+    if (data?.type === "instafy:notification-switch") {
+      const path = buildNotificationClickUrl(data);
+      if (path) retainedActivation(event)?.(path);
     }
     // The login may have changed since the ownership check.
     if (data?.type === "instafy:notification-click" && isCurrentAccountSelected() &&

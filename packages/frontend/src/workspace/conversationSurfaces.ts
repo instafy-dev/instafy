@@ -190,6 +190,15 @@ export function useConversationSurfacesOwner(history?: ChatHistory | null, onLos
         saved.set(local, previous?.key === key ? previous : { key });
       }
     }
+    // Typing replaces the chat object. Keep file and preview openers stable
+    // when every scope still has the exact same binding, including revocations.
+    const current = committed.current?.bindings;
+    if (current?.size === saved.size) {
+      for (const [scope, binding] of saved) {
+        if (current.get(scope) !== binding) return { bindings: saved, removed };
+      }
+      return { bindings: current, removed };
+    }
     return { bindings: saved, removed };
   }, [userId, projectId, conversations, historyResolved]);
   const purged = useRef(new Set<string>());

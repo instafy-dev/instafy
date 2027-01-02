@@ -60,6 +60,7 @@ export function useStudioViewportState({
   trackKeyboard,
   trackPreviewKeyboard = trackKeyboard,
 }: { trackKeyboard: boolean; trackPreviewKeyboard?: boolean }) {
+  const [dismissStartPx, setDismissStartPx] = useState<number>();
   const [keyboardMotion, setKeyboardMotion] = useState<"opening" | "closing">();
   const [state, setState] = useState<{ viewportHeightPx: number | null; rotating?: boolean; rotationStartPx?: number; keyboardOpen: boolean; previewKeyboardOpen: boolean }>({
     viewportHeightPx: null, keyboardOpen: false, previewKeyboardOpen: false,
@@ -270,6 +271,9 @@ export function useStudioViewportState({
       // WebKit can hold animation frames while the keyboard moves.
       if (frameId !== null && typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(frameId);
       const update = () => {
+        if (motion === "closing") {
+          setDismissStartPx(next && "closingAtHeight" in next ? next.closingAtHeight : keyboardViewports.get(window.innerWidth));
+        }
         setKeyboardMotion(motion);
         applyViewport();
       };
@@ -409,6 +413,7 @@ export function useStudioViewportState({
 
   return {
     keyboardMotion,
+    dismissStartPx: keyboardMotion === "closing" && !state.keyboardOpen ? dismissStartPx : undefined,
     rotating: state.rotating || undefined,
     rotationStartPx: state.rotationStartPx,
     viewportHeightPx: state.viewportHeightPx,

@@ -919,6 +919,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const browserVisible = hasBrowserView && resourceId === "browser" && (splitSurfaces || activeSurfaceId === "browser");
   const chatVisible = splitSurfaces || activeSurfaceId === "chat" || !hasResources;
   const [fileOpenRequest, setFileOpenRequest] = useState<{ scope: string | null; request: OpenWorkspaceFileEventDetail } | null>(null);
+  // Only a run thread needs to leave the transcript to show its task's files.
+  // Normal chats should not refresh every message when the tab opener changes.
+  const openTaskChat = conversationWorkspace && jobThread ? openSurfaceConversation : null;
   const openSurfaceFile = useCallback((requested: OpenWorkspaceFileEventDetail, focus?: "chat") => {
     if (requested.projectId && requested.projectId !== activeProjectId) return;
     const path = requested.path.trim();
@@ -932,9 +935,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       return focus === "chat" ? selectConversationView(next, "chat") : next;
     });
     setFileOpenRequest({ scope: surfaceScope, request: { ...detail, path, projectId: activeProjectId } });
-    // Run threads share the task's files; selecting one leaves the transcript view.
-    if (conversationWorkspace && jobThread && activeConversationId) openSurfaceConversation(activeConversationId);
-  }, [activeProjectId, activeConversationId, conversationWorkspace, jobThread, openSurfaceConversation, surfaceScope, updateSurfaces]);
+    if (activeConversationId) openTaskChat?.(activeConversationId);
+  }, [activeProjectId, activeConversationId, openTaskChat, surfaceScope, updateSurfaces]);
   const [fileDetails, setFileDetails] = useState<{ scope: string | null; details: FileArtifactDetails } | null>(null);
   // Model bytes live in the viewer, outside the text buffer store. Switching
   // views must not reintroduce a missing model as a nearby file or draft target.
@@ -972,9 +974,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const visiblePreviewId = visibleSitePreviewId(surfaces, { resourceId, activeId: activeSurfaceId, split: splitSurfaces });
   const openSurfacePreview = useCallback((preview: { previewId: string; title: string }) => {
     updateSurfaces(surfaceScope, state => openConversationPreview(state, preview));
-    // As with files: a run thread shares the task's views, so opening one leaves the transcript.
-    if (conversationWorkspace && jobThread && activeConversationId) openSurfaceConversation(activeConversationId);
-  }, [activeConversationId, conversationWorkspace, jobThread, openSurfaceConversation, surfaceScope, updateSurfaces]);
+    if (activeConversationId) openTaskChat?.(activeConversationId);
+  }, [activeConversationId, openTaskChat, surfaceScope, updateSurfaces]);
   const onPageTitleChange = useCallback((previewId: string, pageTitle: string | null) => {
     updateSurfaces(surfaceScope, state => updatePreviewPageTitle(state, previewId, pageTitle), { transient: true });
   }, [surfaceScope, updateSurfaces]);
