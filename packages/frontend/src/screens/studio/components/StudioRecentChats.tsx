@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { switchAccount } from "../../../auth/session";
 import { Button } from "../../../components/Button";
@@ -46,6 +46,7 @@ function desktopRows(chats: RecentChat[], openedExtra: string | null): Row[] {
   const rows: { key: string; chat: RecentChat }[] = [];
   let recentCount = 0;
   for (const chat of chats) {
+    if (!openedExtra && recentCount >= RECENT_LIMIT && !chat.unread) continue;
     const key = chatKey(chat);
     // An older unread row can become read before its visit reaches the feed.
     // Keep it outside the eight while open so neither it nor row eight jumps.
@@ -119,8 +120,8 @@ export function StudioRecentChats({ userId, feed, mobile, activeProjectId, visib
   const [extraKeys, setExtraKeys] = useState<string[]>([]);
   const selectedKey = JSON.stringify([userId, activeProjectId, visibleConversationId]);
   const openedExtra = extraKeys.includes(selectedKey) ? selectedKey : null;
-  const rows = mobile ? mobileRows(chats, userId, picker, order)
-    : desktopRows(chats, openedExtra);
+  const rows = useMemo(() => mobile ? mobileRows(chats, userId, picker, order)
+    : desktopRows(chats, openedExtra), [chats, mobile, openedExtra, order, picker, userId]);
   if (mobile && (rows.length !== order.length || rows.some((row, i) => row.key !== order[i]))) {
     setOrder(rows.map(row => row.key));
   }

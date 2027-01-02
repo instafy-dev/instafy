@@ -50,6 +50,38 @@ it("restores the mounted composer after reload and clears persisted text after s
   expect(current.activeConversation?.draft).toBe("");
 });
 
+it("skips duplicate edits and message-only saves, but commits editor and title changes immediately", async () => {
+  await render();
+  await draft("Follow up");
+  const chat = current.activeConversation!;
+  const key = sessionStorage.key(0)!;
+  const read = vi.spyOn(Storage.prototype, "getItem");
+  try {
+    await draft("Follow up");
+    expect(current.activeConversation).toBe(chat);
+    await act(async () => current.appendMessages(chat.localId, [{
+      id: "reply", role: "assistant", authorId: null, content: "Start", timestamp: 1,
+      files: null, messageType: null, metadata: null,
+    }]));
+    await act(async () => current.updateMessage(chat.localId, "reply", message => ({ ...message, content: "Done" })));
+    expect(current.activeConversation?.messages[0].content).toBe("Done");
+    expect(read).not.toHaveBeenCalledWith(key);
+  } finally { read.mockRestore(); }
+  await act(async () => current.setConversationDraft(chat.localId, chat.draft, "formatting"));
+  expect(JSON.parse(sessionStorage.getItem(key)!).drafts[0].draftEditorState).toBe("formatting");
+  await act(async () => current.setConversationTitle(chat.localId, "New title"));
+  expect(JSON.parse(sessionStorage.getItem(key)!).drafts[0].title).toBe("New title");
+});
+
+it("retries a failed draft write on the next commit even when only unread state changes", async () => {
+  await render();
+  const write = vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => { throw new Error("blocked"); });
+  try { await draft("Keep this"); } finally { write.mockRestore(); }
+  expect(sessionStorage.length).toBe(0);
+  await act(async () => current.markConversationRead(current.activeConversationId!));
+  expect(sessionStorage.getItem(sessionStorage.key(0)!)).toContain("Keep this");
+});
+
 it.each([null, "cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee"])("reopens the selected draft on a bare launch with controller %s", async (controllerId) => {
   await render();
   if (controllerId) await act(async () => current.setConversationControllerId("draft-chat", controllerId));

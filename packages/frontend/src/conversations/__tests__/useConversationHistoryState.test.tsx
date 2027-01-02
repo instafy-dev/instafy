@@ -444,6 +444,31 @@ describe("useConversationHistoryState", () => {
     expect(mocks.listMessages).toHaveBeenCalledTimes(2);
   });
 
+  it("reuses unchanged ordered pages without refreshing their age or caching local messages", async () => {
+    mocks.listMessages
+      .mockResolvedValueOnce(historyRange("a", 100, 51))
+      .mockResolvedValueOnce(historyRange("a", 50, 1))
+      .mockResolvedValueOnce(historyPage("b", "Other chat"));
+    await select("a");
+    const newest = latestHistoryState.latestArrivalMessages;
+    expect(latestHistoryState.messages).toBe(newest);
+    await act(async () => { await latestHistoryState.loadOlderMessages(); });
+    await advance(2);
+    const transcript = latestHistoryState.messages;
+    expect(transcript).toHaveLength(100);
+    expect(latestHistoryState.latestArrivalMessages).toBe(newest);
+    const key = ["conversation-messages", "user-1", "a"];
+    const updatedAt = queryClient.getQueryState(key)?.dataUpdatedAt;
+    await select("b");
+    await select("a", "user-1", "Live update");
+    expect(latestHistoryState.messages[0].content).toBe("Live update");
+    await select("a");
+    expect(latestHistoryState.messages).toBe(transcript);
+    expect(latestHistoryState.latestArrivalMessages).toBe(newest);
+    expect(queryClient.getQueryState(key)?.dataUpdatedAt).toBe(updatedAt);
+    expect(mocks.listMessages).toHaveBeenCalledTimes(3);
+  });
+
   it("retains a conversation past five inactive minutes while refreshing it in the background on return", async () => {
     mocks.listMessages.mockImplementation(({ conversationId }: { conversationId: string }) =>
       Promise.resolve(historyPage(conversationId, `Saved ${conversationId}`)));

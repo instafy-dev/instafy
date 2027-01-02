@@ -105,6 +105,7 @@ function isNormalAssistantAnswer(message: ChatMessage): boolean {
 }
 
 function compareMessageDisplayOrder(a: ChatMessage, b: ChatMessage): number {
+  if (a.role !== "assistant" || b.role !== "assistant") return a.timestamp - b.timestamp;
   const aRunId = resolveRunIdFromMessage(a);
   const bRunId = resolveRunIdFromMessage(b);
   if (aRunId && aRunId === bRunId) {
@@ -1081,7 +1082,9 @@ function messageMergeKeys(message: ChatMessage): MessageMergeKeys {
   return {
     id: message.id,
     clientId: clientId ? JSON.stringify([message.role, clientId]) : null,
-    content: JSON.stringify([message.role, message.content.trim(), serializeFileChanges(message.files)]),
+    // The closed JSON array delimits the prefix even for arbitrary text.
+    // Avoid escaping and copying entire answers just to compare them.
+    content: JSON.stringify([message.role, serializeFileChanges(message.files)]) + message.content.trim(),
   };
 }
 
@@ -1089,15 +1092,16 @@ function messageMergeKeys(message: ChatMessage): MessageMergeKeys {
 // separate turns; retain their first position to preserve the existing merge
 // precedence. Only replacing/removing that first match scans its collision set.
 class MessageMergeIndex {
-  private readonly positions = new Map<string, { first: number; all: Set<number> }>();
+  private readonly positions = new Map<string, { first: number; all?: Set<number> }>();
 
   add(key: string | null, position: number) {
     if (key === null) return;
     const bucket = this.positions.get(key);
     if (!bucket) {
-      this.positions.set(key, { first: position, all: new Set([position]) });
+      this.positions.set(key, { first: position });
       return;
     }
+    bucket.all ??= new Set([bucket.first]);
     bucket.all.add(position);
     bucket.first = Math.min(bucket.first, position);
   }
@@ -1106,6 +1110,10 @@ class MessageMergeIndex {
     if (key === null) return;
     const bucket = this.positions.get(key);
     if (!bucket) return;
+    if (!bucket.all) {
+      this.positions.delete(key);
+      return;
+    }
     bucket.all.delete(position);
     if (bucket.all.size === 0) {
       this.positions.delete(key);
@@ -1193,25 +1201,6 @@ export function mergeAndSortMessages(messages: ChatMessage[]): ChatMessage[] {
           // intentionally hides many status-ish messages; if we always keep the first duplicate we
           // can accidentally drop the real assistant answer and render nothing. Prefer the
           // "less noisy"/more terminal variant when deduping by jobId+content.
-          const resolveType = (candidate: ChatMessage): string | null => {
-            const direct = normalizeMessageTypeValue(candidate.messageType);
-            if (direct) {
-              return direct;
-            }
-            const metadata = candidate.metadata;
-            if (metadata && typeof metadata === "object") {
-              const camel = normalizeMessageTypeValue((metadata as Record<string, unknown>)["messageType"]);
-              if (camel) {
-                return camel;
-              }
-              const snake = normalizeMessageTypeValue((metadata as Record<string, unknown>)["message_type"]);
-              if (snake) {
-                return snake;
-              }
-            }
-            return null;
-          };
-
           const resolveOutcomeRank = (candidate: ChatMessage): number => {
             const metadata = candidate.metadata && typeof candidate.metadata === "object"
               ? (candidate.metadata as Record<string, unknown>)
@@ -1230,8 +1219,8 @@ export function mergeAndSortMessages(messages: ChatMessage[]): ChatMessage[] {
           };
 
           const noisyTypes = new Set(["status", "reasoning", "token_usage"]);
-          const existingType = resolveType(existing);
-          const incomingType = resolveType(message);
+          const existingType = resolveMessageType(existing);
+          const incomingType = resolveMessageType(message);
           const existingNoisy = existingType ? noisyTypes.has(existingType) : false;
           const incomingNoisy = incomingType ? noisyTypes.has(incomingType) : false;
 

@@ -171,6 +171,19 @@ describe("ConversationHistoryTab", () => {
     expect(mocks.setConversationLifecycleStatus.mock.calls).toEqual([["a", "active"]]);
   });
 
+  it("keeps roots and siblings in list order even when a reply precedes its parent", async () => {
+    mocks.conversations = [
+      conversation("c", { controllerId: "superseded" }),
+      conversation("z", { parentConversationId: "parent" }),
+      conversation("b", { parentConversationId: "unknown" }),
+      conversation("a", { controllerId: "parent" }),
+      conversation("c", { parentConversationId: "parent" }),
+    ];
+    await render();
+    const rows = container.querySelectorAll('[data-testid="conversation-history-item"]');
+    expect(Array.from(rows, row => row.textContent)).toEqual(["Chat b", "Chat a", "Chat z", "Chat c"]);
+  });
+
   it("keeps thread creation and private invitations reachable in each chat menu", async () => {
     mocks.conversations = [conversation("a", { visibility: "private" }), conversation("b")];
     await render();

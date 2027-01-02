@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createInitialConversation } from "../../conversations/conversationState";
 import { organizationChatId, useOrganizationChatTabs } from "../useOrganizationChatTabs";
 import { type WorkspaceTabState } from "../workspaceTabFactories";
@@ -49,6 +49,22 @@ it("reflects only this space's live drafts without copying them into saved short
   props.conversations = [{ ...chat(), draft: "   " }];
   await render();
   expect(result.tabs[0].dirty).toBe(false);
+});
+
+it("keeps live tab status current without rewriting every space's shortcuts on each edit", async () => {
+  await render();
+  const writes = vi.spyOn(Storage.prototype, "setItem");
+  try {
+    props.conversations = [{ ...chat(), draft: "typing" }];
+    props.tabs = [tab()];
+    await render();
+    expect(result.tabs[0].dirty).toBe(true);
+    expect(writes).not.toHaveBeenCalled();
+    props.conversations = [chat("Renamed")];
+    await render();
+    expect(result.tabs[0]).toMatchObject({ title: "Renamed", dirty: false });
+    expect(writes).toHaveBeenCalledExactlyOnceWith("instafy:organization-chat-tabs:v1:user", expect.stringContaining("Renamed"));
+  } finally { writes.mockRestore(); }
 });
 
 it("lists no chats when no space is open", async () => {
