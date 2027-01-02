@@ -41,6 +41,16 @@ type RowObserver = {
 function createRowObserver(enabled: boolean): RowObserver {
   const rows = new Map<Element, { update: (visible: boolean) => void; measure: MeasureBody; enteredAt?: number }>();
   const recent = new Set<Element>();
+  const recentLimit = enabled && Capacitor.getPlatform() === "android" ? RECENT_ROW_LIMIT * 2 : RECENT_ROW_LIMIT;
+  let trimTimer: ReturnType<typeof setTimeout> | null = null;
+  const trimRecent = (limit: number) => {
+    while (recent.size > limit) {
+      const oldest = recent.values().next().value!;
+      recent.delete(oldest);
+      // An offscreen action/menu trigger must keep keyboard focus.
+      if (!oldest.contains(document.activeElement)) rows.get(oldest)?.update(false);
+    }
+  };
   const pending = new Map<Element, "mount" | "resize">();
   let intersection: IntersectionObserver | null = null;
   let scroller: HTMLElement | null = null;
@@ -62,6 +72,8 @@ function createRowObserver(enabled: boolean): RowObserver {
         const node = ordered[i];
         const rect = i === start.index ? start.rect : node.getBoundingClientRect();
         if (rect.top >= viewport.bottom) break;
+        // A pending trim can run before the intersection callback arrives.
+        recent.delete(node);
         if (node.hasAttribute("data-chat-row-deferred")) rows.get(node)?.update(true);
       }
     });
@@ -133,10 +145,16 @@ function createRowObserver(enabled: boolean): RowObserver {
             }
             recent.add(node);
             if (recent.size <= RECENT_ROW_LIMIT) continue;
-            const oldest = recent.values().next().value!;
-            recent.delete(oldest);
-            // An offscreen action/menu trigger must keep keyboard focus.
-            if (!oldest.contains(document.activeElement)) rows.get(oldest)?.update(false);
+            trimRecent(recentLimit);
+            // A quick reversal on Android otherwise rebuilds rich bodies mid-swipe.
+            // Keep the extra rows only while crossing the overscan boundary.
+            if (recent.size > RECENT_ROW_LIMIT) {
+              if (trimTimer !== null) clearTimeout(trimTimer);
+              trimTimer = setTimeout(() => {
+                trimTimer = null;
+                trimRecent(RECENT_ROW_LIMIT);
+              }, 750);
+            }
           }
         }, { root, rootMargin: `${OVERSCAN_PX}px 0px` });
       }
@@ -191,6 +209,8 @@ function createRowObserver(enabled: boolean): RowObserver {
       resize = null;
       rows.clear();
       recent.clear();
+      if (trimTimer !== null) clearTimeout(trimTimer);
+      trimTimer = null;
       pending.clear();
       if (measurementFrame !== null) cancelAnimationFrame(measurementFrame);
       measurementFrame = null;
