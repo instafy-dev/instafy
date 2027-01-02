@@ -1155,6 +1155,9 @@ describe("ChatMessageContent", () => {
   it.each([
     ["#42", "#42"], ["Issue #", "Issue #"], ["#######", "#######"], ["#\n", "#"], ["```sh\n#", "#"],
     ["-5", "-5"], ["---", "---"], ["-\n", "-"], ["```sh\n-", "-"],
+    ["# Distance\n\n1.5", "Distance1.5"], ["# Answer\n\n1.\n", "Answer1."],
+    ["# Answer\n> Value\n1.", "AnswerValue1."], ["# Answer\nA | B\n---|---\n1.", "AnswerAB1."],
+    ["Total\n\n**11.5", "Total11.5"], ["Year\n\n**2026", "Year2026"],
   ])("preserves literal markers in a draft ending in %j", async (content, expected) => {
     await act(async () => root.render(<MessageContent isReplyDraft content={content} />));
     expect(container.textContent).toBe(expected);
@@ -1178,6 +1181,22 @@ describe("ChatMessageContent", () => {
     } finally {
       segment.mockRestore();
     }
+  });
+
+  it.each([
+    ["# Island birds", ["1", "1.", "1. ", "  1.", "1. **"], "1. Atlantic", "ol li"],
+    ["Above the cliffs.", ["**1", "**11", "**11.", "**11. ", "  **11."], "**11. Atlantic", "p:last-child strong"],
+  ] as const)("keeps the shimmer on %s until the numbered title has words", async (before, markers, title, selector) => {
+    const render = (tail: string) => act(async () => {
+      root.render(<MessageContent isReplyDraft content={`${before}\n\n${tail}`} />);
+    });
+    for (const marker of markers) {
+      await render(marker);
+      expect(container.textContent).toBe(before.replace(/^# /, ""));
+      expect(container.querySelector(".chat-reply-tail")?.textContent).toBe(container.textContent);
+    }
+    await render(title);
+    expect(container.querySelector(`${selector} .chat-reply-tail`)?.textContent).toContain("Atlantic");
   });
 
   it("keeps a possible first marker visible with list spacing only while its line is open", async () => {

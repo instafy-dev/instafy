@@ -850,7 +850,15 @@ export function parseMessageContentBlocks(content: string, ownMessage = false, i
     }
 
     // Leave the shimmer on the previous line until the new block has text.
-    if (isReplyDraft && index === lines.length - 1 && isPendingDraftMarker(line)) break;
+    if (isReplyDraft && index === lines.length - 1) {
+      if (isPendingDraftMarker(line)) break;
+      // A word boundary can split "1. **Atlantic" or "**11. Atlantic" after
+      // the number. Keep standalone answers and ordinary prose visible.
+      const previous = pendingTable ?? pendingQuote ?? pendingList ?? blocks.at(-1);
+      const marker = line.trimStart();
+      if ((pendingParagraph || previous) && /^\*\*\d{1,3}[.)]?$/.test(marker)) break;
+      if (!pendingParagraph && previous?.kind === "heading" && /^1(?:[.)](?:[ \t]+\*{1,2})?)?$/.test(marker)) break;
+    }
     const heading = !ownMessage && line.match(/^ {0,3}(#{1,6})[ \t]+(.+)$/);
     if (heading) {
       flushList();
