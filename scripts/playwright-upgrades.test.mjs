@@ -119,6 +119,12 @@ test("nightly audits are independent of release detection and candidate executio
     assert.match(job, /^    runs-on: ubuntu-24.04$/mu);
     assert.match(job, /persist-credentials: false/);
   }
+  for (const job of jobs.slice(1, 3)) {
+    assert.match(job, /^          sparse-checkout-cone-mode: false$/mu);
+    const paths = job.match(/^          sparse-checkout: \|\n((?:            .+\n)+)/mu)?.[1];
+    assert.deepEqual(paths?.trim().split(/\s+/u), ["/docker/runtime/Dockerfile", "/scripts/playwright-upgrades.mjs"]);
+  }
+  assert.doesNotMatch(jobs[3], /sparse-checkout/);
   assert.match(jobs[1], /node scripts\/playwright-upgrades\.mjs audit/);
   assert.doesNotMatch(jobs[1], /needs:/);
   assert.match(jobs[2], /node scripts\/playwright-upgrades\.mjs checkpoint/);
