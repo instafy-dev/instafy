@@ -187,8 +187,8 @@ export function StudioRecentChats({ userId, feed, mobile, activeProjectId, visib
         const title = tab?.title || chat?.title || "New chat";
         const spaceName = tab?.spaceName || chat?.projectName;
         const space = chat?.isPersonalHome && title === spaceName ? null : spaceName;
-        // The feed can lag the open chat by a read batch. Keep picker badges intact.
-        const unread = Boolean(tab?.badge || (chat?.unread && (mobile || !selected)));
+        // A tab can receive a reply before the feed refreshes. Hide the dot as soon as the desktop chat opens.
+        const unread = Boolean((mobile || !selected) && (status?.badge || chat?.unread));
         return <li key={key}>
           <ChatListButton title={title} tab={status} privateChat={privateChat} space={space} account={account} selected={selected}
             testId={tab ? `mobile-navigation-chat-tab-${tab.id}` : "sidebar-recent-chat"}
