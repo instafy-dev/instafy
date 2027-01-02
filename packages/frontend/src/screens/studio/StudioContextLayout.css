@@ -23,10 +23,21 @@
   from { transform: translateY(0); }
   33%, 100% { transform: translateY(-80px); }
 }
+/* Keep the tap target still through the click. A delay would need WebKit
+   to start the animation while the first keyboard is blocking it. */
+@keyframes studio-keyboard-first {
+  0%, 22% { transform: translate3d(0, 0, 0); }
+  69%, 100% { transform: translate3d(0, max(-20vh, -174px), 0); }
+}
 @media (prefers-reduced-motion: no-preference) and (orientation: portrait) {
   .studio-context-layout[data-native-ios]:not([data-rotating], [data-keyboard-moving], [data-keyboard-open])
-    [data-testid="chat-panel-root"]:has(#studio-chat-input[data-keyboard-tap]:focus) {
-    animation: studio-keyboard-start 170ms linear;
+    [data-testid="chat-panel-root"] {
+    &:has(#studio-chat-input[data-keyboard-tap=""]:focus) {
+      animation: studio-keyboard-start 170ms linear;
+    }
+    &:has(#studio-chat-input[data-keyboard-tap="first"]) {
+      animation: studio-keyboard-first 340ms linear;
+    }
   }
 }
 
@@ -53,7 +64,8 @@
     @media (orientation: portrait) {
       &[data-keyboard-moving="opening"]:has([data-keyboard-tap]) {
         /* The first resize must cover both the tap lift and the disappearing dock. */
-        --keyboard-timing: 310ms cubic-bezier(.15, .64, .25, 1) -33ms;
+        --keyboard-timing: 310ms cubic-bezier(.15, .64, .25, 1) var(--tap-offset, -33ms);
+        &:has([data-keyboard-tap="first"]) { --tap-offset: -105ms; }
       }
     }
     &, & [data-testid="chat-panel-root"] {

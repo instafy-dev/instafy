@@ -349,22 +349,45 @@ test("the iPhone draft gets a head start only before the software keyboard moves
   await input.focus();
   await expect(panel).toHaveCSS("animation-name", "none");
   await input.blur();
-  await input.click();
-  await expect(panel).toHaveCSS("animation-name", "studio-keyboard-start");
-  const [lift, firstFrame] = await panel.evaluate(node => {
-    node.getAnimations()[0].currentTime = 85;
-    const lift = -new DOMMatrix(getComputedStyle(node).transform).m42;
-    const shell = document.getElementById("root")!;
-    // An 874px screen becomes 539px high and loses the navigation row.
-    shell.style.height = "874px";
-    const bottom = shell.offsetHeight - shell.querySelector<HTMLElement>(".mobile-chat-dock")!.offsetHeight;
-    shell.dataset.keyboardMoving = "opening";
-    shell.style.height = "539px";
-    return [lift, bottom - shell.getBoundingClientRect().height];
-  });
-  expect(lift).toBeCloseTo(80);
-  expect(firstFrame).toBeGreaterThanOrEqual(lift);
-  await expect(panel).toHaveCSS("animation-name", "none");
+  const tap = { pointerType: "touch", isPrimary: true };
+  await input.dispatchEvent("pointerup", tap);
+  await expect(panel).toHaveCSS("animation-name", "none"); // no focus, no lift
+  for (const first of [true, false]) {
+    if (!first) {
+      await page.evaluate(() => { document.documentElement.dataset.iphoneKeyboard = "ready"; });
+      await input.dispatchEvent("pointerup", tap);
+      await expect(panel).toHaveCSS("animation-name", "none");
+      await input.click();
+      await expect(panel).toHaveCSS("animation-name", "studio-keyboard-start");
+    }
+    const [lift, firstFrame] = await panel.evaluate((node, cold) => {
+      if (cold) {
+        // WebKit can skip every frame between the first focus and resize.
+        const input = node.querySelector<HTMLElement>("#studio-chat-input")!;
+        input.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, isPrimary: true, pointerType: "touch" }));
+        node.getAnimations()[0].currentTime = 50;
+        if (new DOMMatrix(getComputedStyle(node).transform).m42) throw new Error("Editor moved before click");
+        input.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+        input.focus();
+      }
+      node.getAnimations()[0].currentTime = cold ? 240 : 85;
+      const lift = -new DOMMatrix(getComputedStyle(node).transform).m42;
+      const shell = document.getElementById("root")!;
+      // An 874px screen becomes 539px high and loses the navigation row.
+      shell.style.height = "874px";
+      const bottom = shell.offsetHeight - shell.querySelector<HTMLElement>(".mobile-chat-dock")!.offsetHeight;
+      shell.dataset.keyboardMoving = "opening";
+      shell.style.height = "539px";
+      return [lift, bottom - shell.getBoundingClientRect().height];
+    }, first);
+    expect(lift).toBeCloseTo(first ? 174 : 80);
+    expect(firstFrame).toBeGreaterThanOrEqual(lift);
+    await expect(panel).toHaveCSS("animation-name", "none");
+    if (first) {
+      await input.blur();
+      await page.locator("#root").evaluate(node => { delete node.dataset.keyboardMoving; });
+    }
+  }
   await page.locator("#root").evaluate(node => {
     node.dataset.keyboardOpen = "true";
     delete node.dataset.keyboardMoving;

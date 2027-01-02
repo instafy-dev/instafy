@@ -566,6 +566,20 @@ function ChatInputEditor(
     [continuousTyping, editor, onChange]
   );
 
+  // The first software keyboard can block WebKit from focus until resize.
+  // Arm its animation on touch release, before the synthetic mouse events.
+  function startKeyboardLift(input: HTMLElement, touch: boolean) {
+    const keyboard = document.documentElement.dataset.iphoneKeyboard;
+    if (readOnly || input === document.activeElement || keyboard === undefined || input.hasAttribute("data-keyboard-tap")) return;
+    if (touch && keyboard === "ready") return;
+    input.dataset.keyboardTap = touch ? "first" : "";
+    const cancelUnfocused = () => {
+      if (input !== document.activeElement) delete input.dataset.keyboardTap;
+    };
+    if (touch) window.setTimeout(cancelUnfocused, 70);
+    else requestAnimationFrame(cancelUnfocused);
+  }
+
   return (
     <div className={expanded ? "relative h-full min-h-0" : padOutside ? `relative ${textPaddingClass}` : "relative"}>
       {showGhostSuggestion ? (
@@ -626,15 +640,10 @@ function ChatInputEditor(
               }
               onKeyDown?.(event);
             }}
-            // iOS sends mousedown just before tap focus. Restoring focus in code
-            // can leave the keyboard closed, so focus alone cannot start the lift.
-            onMouseDownCapture={({ currentTarget: input }) => {
-              if (readOnly || input === document.activeElement || !document.documentElement.hasAttribute("data-iphone-keyboard")) return;
-              input.dataset.keyboardTap = "";
-              requestAnimationFrame(() => {
-                if (input !== document.activeElement) delete input.dataset.keyboardTap;
-              });
+            onPointerUpCapture={event => {
+              if (event.isPrimary && event.pointerType === "touch") startKeyboardLift(event.currentTarget, true);
             }}
+            onMouseDownCapture={event => startKeyboardLift(event.currentTarget, false)}
             onBlur={({ currentTarget, relatedTarget }) => {
               delete currentTarget.dataset.keyboardTap;
               // Lexical can restore its last caret on a later agent refresh,
