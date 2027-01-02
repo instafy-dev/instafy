@@ -557,11 +557,19 @@ fn format_notification_body(content: &str) -> Option<String> {
 pub(crate) struct PushNotificationPayload {
     #[serde(skip)]
     pub(crate) alert: Option<crate::previews::LiveAlert>,
+    #[serde(skip)]
+    pub(crate) browser_pause: Option<&'static str>,
     pub(crate) event_id: Uuid,
     pub(crate) account_id: Uuid,
     pub(crate) title: String,
     pub(crate) body: String,
     pub(crate) url: String,
+}
+
+impl PushNotificationPayload {
+    fn live(&self) -> bool {
+        self.alert.is_some() || self.browser_pause.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -844,7 +852,7 @@ fn web_push_request(
 ) -> reqwest::RequestBuilder {
     client
         .post(url.clone())
-        .header("TTL", if message.alert.is_some() { "0" } else { "3600" })
+        .header("TTL", if message.live() { "0" } else { "3600" })
         .header("Topic", message.event_id.simple().to_string())
         .header("Authorization", format!("vapid t={jwt}, k={public_key}"))
         .header("Content-Encoding", "aes128gcm")
@@ -860,8 +868,8 @@ fn apns_request(
     payload: &PushNotificationPayload,
 ) -> reqwest::RequestBuilder {
     let request = client.post(url.clone());
-    // Never let a provider store a live group alert for later delivery.
-    let request = if payload.alert.is_some() {
+    // Never let a provider store a time-sensitive alert for later delivery.
+    let request = if payload.live() {
         request.header("apns-expiration", "0")
     } else {
         request
@@ -911,6 +919,32 @@ pub(crate) async fn revalidate_delivery_endpoint(
     let connection = state.pool.get().await.map_err(|_| {
         DeliveryResult::new(DeliveryDisposition::Transient, "endpoint_lookup_failed")
     })?;
+    if let Some(transport) = payload.browser_pause {
+        // The person may have continued during provider preparation. Retry
+        // the same event with ordinary reply copy if the pause has ended.
+        let current = connection
+            .query_opt(
+                &format!(
+                    "select ({}) from notification_events e where e.id=$1",
+                    crate::notification_platform::BROWSER_PAUSE_SQL
+                ),
+                &[&payload.event_id, &payload.account_id],
+            )
+            .await
+            .map_err(|_| {
+                DeliveryResult::new(DeliveryDisposition::Transient, "endpoint_lookup_failed")
+            })?;
+        if current
+            .as_ref()
+            .and_then(|row| row.get::<_, Option<&str>>(0))
+            != Some(transport)
+        {
+            return Err(DeliveryResult::new(
+                DeliveryDisposition::Transient,
+                "browser_pause_changed",
+            ));
+        }
+    }
     let generic_preview =
         payload.title == "Instafy" && payload.body == "You have a new notification.";
     let authorized: bool = connection.query_one(

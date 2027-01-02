@@ -272,6 +272,7 @@ async fn live_alert_checks_organizer_access_again_after_provider_preparation() -
             ).await?;
             let payload = PushNotificationPayload {
                 alert: Some(alert),
+                browser_pause: None,
                 event_id,
                 account_id: user,
                 title: "Instafy".into(),

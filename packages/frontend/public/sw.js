@@ -261,6 +261,8 @@ const SAFE_NOTIFICATION_TEMPLATES = new Map([
   ["There is a new reply to your support report.", "Instafy"],
   ["Your support report has been resolved.", "Instafy"],
   ["There is a new reply in your conversation.", "Instafy"],
+  ["Open Instafy's browser in this chat to continue.", "Octo paused"],
+  ["Continue in Instafy Desktop on the computer where you started.", "Octo paused"],
   ["A run could not finish.", "Instafy"],
   ["Your automation has finished.", "Instafy"],
   ["Your automation could not finish.", "Instafy"],
