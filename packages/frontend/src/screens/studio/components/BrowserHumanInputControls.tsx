@@ -14,7 +14,7 @@ type BrowserHumanInputPresentation = {
   renderControls?: (controls: ReactNode) => ReactNode;
   /**
    * The view shows Let Octo continue in a row of its own
-   * (`BrowserHumanInputContinue`), so these controls leave it out.
+   * (`BrowserHumanInputRow`), so these controls leave it out.
    */
   continueInRow?: boolean;
 };
@@ -58,6 +58,7 @@ export function BrowserHumanInputControls(props: BrowserHumanInputOptions & Brow
 type HumanInputControlsProps = Pick<BrowserHumanInputOptions, "humanControlConfirmed" | "canContinue" | "takeControl"> & {
   state: BrowserHumanInputState;
   guidedSignIn?: boolean;
+  waitingForInput?: boolean;
   /**
    * The turn that paused still holds the browser while it ends (it writes
    * its reply after the pause): Let Octo continue shows from the pause, and
@@ -80,25 +81,29 @@ function letOctoContinueShown(props: HumanInputControlsProps): boolean {
   return canLetOctoContinue(props) || (props.state.active && props.turnEnding === true);
 }
 
+// Once a page changes, its old fields and labels no longer apply. Keep the
+// next step visible without repeating anything from the site.
+function stepGuidance({ state, guidedSignIn, waitingForInput }: HumanInputControlsProps): string {
+  if (state.busy === "continue") return "Octo is taking over. Wait before using the page.";
+  if (guidedSignIn && !state.error) {
+    return "Finish signing in here. If Studio detects sign-in, Octo will resume once. Choose Let Octo continue only if Octo is still waiting.";
+  }
+  if (state.request?.kind === "cookies") return "Answer the highlighted cookie notice, then let Octo continue.";
+  if (state.request) return humanInputGuidance(state.request.fields);
+  if (waitingForInput) return "Finish any sign-in or verification on this page. Octo will wait until you choose Let Octo continue.";
+  return "You control the browser. Finish your changes on the page, then let Octo continue.";
+}
+
 // Let Octo continue while a pause or take-over waits, else Take over (also
 // after a take-over that failed). In the toolbar, where Octo still holds the
 // browser, it says Octo is stopping until the person may press; in the
 // pause's row, while the turn that paused ends, the button shows and can be
 // pressed once Octo lets go.
-function HumanInputControls(props: HumanInputControlsProps & { takeOver?: ReactNode }) {
+function HumanInputControls(props: HumanInputControlsProps & { takeOver?: ReactNode; inRow?: boolean }) {
   const { state } = props;
   const canPress = canLetOctoContinue(props);
   const shown = letOctoContinueShown(props);
-  // What the pause asks of the person, by its kind: a cookie notice the
-  // browser could not decline is answered on the page, fields are filled and
-  // buttons pressed.
-  const manualGuidance = props.guidedSignIn
-    ? "Finish signing in on the page. Use this button only if Octo is still waiting."
-    : state.request?.kind === "cookies"
-      ? "Answer the highlighted cookie notice, then let Octo continue."
-      : state.request
-        ? humanInputGuidance(state.request.fields)
-        : "You control the browser. Finish your changes on the page, then let Octo continue.";
+  const manualGuidance = stepGuidance(props);
   const waitingGuidance = state.busy === "continue"
     ? "Continuing Octo's task. Input remains locked."
     : "Waiting for agent control to stop. Input remains locked.";
@@ -114,22 +119,34 @@ function HumanInputControls(props: HumanInputControlsProps & { takeOver?: ReactN
       ) : state.active && !state.error ? (
         <Text as="span" variant="caption" tone="muted" role="status">{state.busy === "continue" ? "Continuing…" : "Stopping Octo…"}</Text>
       ) : props.takeOver ?? null}
-      {state.active ? <span className="sr-only" role="status">{shown ? manualGuidance : waitingGuidance}</span> : null}
+      {state.active && !props.inRow ? <span className="sr-only" role="status">{shown ? manualGuidance : waitingGuidance}</span> : null}
       {state.error ? <InlineNotice tone="danger" appearance="inline" role="alert" className="basis-full">{state.error}</InlineNotice> : null}
     </div>
   );
 }
 
-/**
- * Let Octo continue in a row of the view's own, outside its toolbar, which a
- * narrow view folds into a menu: the person finds it at every width. The row
- * shows from a pause on, while the turn that paused ends (`turnEnding`), and
- * the button can be pressed once Octo has let go. Otherwise, when the person
- * cannot press, someone else holds the browser (the toolbar says who) and it
- * shows nothing.
- */
-export function BrowserHumanInputContinue(props: HumanInputControlsProps) {
-  return letOctoContinueShown(props) ? <HumanInputControls {...props} /> : null;
+// Outside the toolbar, which folds into a menu on narrow screens. A shared
+// sign-in warning stays visible even when the person cannot yet press Continue.
+export function BrowserHumanInputRow({ spaceHasTeammates, extraAction, ...props }: HumanInputControlsProps & {
+  spaceHasTeammates?: boolean;
+  extraAction?: ReactNode;
+}) {
+  const { state } = props;
+  const sharedNote = spaceHasTeammates !== undefined && state.request && state.request.kind !== "cookies";
+  const shown = letOctoContinueShown(props);
+  const title = state.busy === "continue" ? "Continuing…" :
+    props.waitingForInput || state.request ? "Octo needs your help" : "You’re in control";
+  return (
+    <div className="shrink-0" data-browser-session-safe-zone="true">
+      <InlineNotice appearance="bar" data-testid="browser-human-input-row" title={shown ? title : null}
+        actions={shown && <>{extraAction}<HumanInputControls {...props} inRow /></>}>
+        {shown && <div data-testid="browser-human-input-guidance" role="status">
+          {props.turnEnding ? "Wait for Octo to pause before using the page." : stepGuidance(props)}
+        </div>}
+        {sharedNote && <div role="status" data-testid="browser-human-input-sign-in-note">{sharedBrowserSignInNote(spaceHasTeammates)}</div>}
+      </InlineNotice>
+    </div>
+  );
 }
 
 export function BrowserHumanInputStatus(props: BrowserHumanInputOptions & BrowserHumanInputPresentation & { state: BrowserHumanInputState }) {

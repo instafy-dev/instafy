@@ -872,8 +872,8 @@ describe("Shared Browser view while Octo drives", () => {
     expect(pauseRow()?.contains(continueButtons()[0]!)).toBe(true);
     expect(continueButtons()[0]!.textContent).toBe("Let Octo continue");
     expect(continueButtons()[0]!.disabled).toBe(true);
-    expect(pauseRow()?.querySelector('[role="status"].sr-only')?.textContent)
-      .toBe("Fill the 2 highlighted fields on the page, then let Octo continue. Keep passwords and codes out of chat.");
+    const guidance = () => pauseRow()?.querySelector('[data-testid="browser-human-input-guidance"]');
+    expect(guidance()?.textContent).toContain("Wait for Octo to pause");
     expect(saysOctoIsStopping()).toBe(false);
     await act(async () => continueButtons()[0]!.click());
     await advance(50);
@@ -886,6 +886,8 @@ describe("Shared Browser view while Octo drives", () => {
     });
     await advance(200);
     expect(continueButtons()).toHaveLength(1);
+    expect(guidance()?.textContent).toBe("Fill the 2 highlighted fields on the page, then let Octo continue. Keep passwords and codes out of chat.");
+    expect(guidance()?.closest(".sr-only")).toBeNull();
     expect(continueButtons()[0]!.disabled).toBe(false);
     await act(async () => continueButtons()[0]!.click());
     await advance(50);

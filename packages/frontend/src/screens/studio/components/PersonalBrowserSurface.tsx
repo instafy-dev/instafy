@@ -44,7 +44,7 @@ import { useStudioModalNativeOcclusion } from "../../../components/aria/studioMo
 import { BrowserToolsOverlayContext, BrowserToolsPopover } from "./BrowserToolsPopover";
 import { BrowserExpandButton } from "./BrowserExpandButton";
 import { SendPageToOctoButton } from "./SendPageToOctoButton";
-import { BrowserHumanInputContinue, BrowserHumanInputStatus, canLetOctoContinue } from "./BrowserHumanInputControls";
+import { BrowserHumanInputRow, BrowserHumanInputStatus, canLetOctoContinue } from "./BrowserHumanInputControls";
 import { useBrowserHumanInput } from "./useBrowserHumanInput";
 import { BrowserStateBadge } from "./BrowserStateBadge";
 import { BrowserReadingRow } from "./BrowserReadingRow";
@@ -895,23 +895,14 @@ export function PersonalBrowserSurface({
         testId="personal-browser-chrome"
       />
       {showHandoff ? (
-        <InlineNotice
-          appearance="bar"
-          className="shrink-0"
-          data-testid="browser-human-input-row"
-          actions={<>
-            {guidedSignIn && <Button preset="inline" variant="ghost"
-              onPress={() => {
-                setManualHandoff(pendingId);
-                if (humanInputState.busy === "continue") void model.setAgentControlEnabled(false);
-              }}>Stay in control</Button>}
-            <BrowserHumanInputContinue {...humanInputControls} guidedSignIn={Boolean(guidedSignIn)} />
-          </>}
-        >
-          {guidedSignIn
-            ? "Sign in here. If Studio detects sign-in, Octo will continue once."
-            : "Finish this step on the page. Octo will wait until you choose to continue."}
-        </InlineNotice>
+        <BrowserHumanInputRow {...humanInputControls} waitingForInput={Boolean(pendingId)}
+          guidedSignIn={Boolean(guidedSignIn)}
+          extraAction={guidedSignIn && !humanInputState.error && (
+            <Button preset="inline" variant="ghost" onPress={() => {
+              setManualHandoff(pendingId);
+              if (humanInputState.busy === "continue") void model.setAgentControlEnabled(false);
+            }}>Stay in control</Button>
+          )} />
       ) : null}
       {setup ? (
         <InlineNotice

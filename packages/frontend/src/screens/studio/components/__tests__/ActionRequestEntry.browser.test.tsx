@@ -254,6 +254,7 @@ describe("a request_browser card", () => {
     const card = await render({ ...task, location: "device" }, {
       transport: "personal", personalAvailable: true, sharedUnavailable: false, personalTurnsAllowed: false,
     });
+    expect(card.destination).toContain("This device");
     expect(card.unavailable).toBe("The browser on this device needs your own AI connection.");
     expect(card.button?.disabled).toBe(true);
   });
