@@ -18,6 +18,23 @@ pub(super) fn pinned_agent(metadata: &JsonValue) -> Option<Uuid> {
     metadata.get(PIN)?.as_str()?.parse().ok()
 }
 
+pub(super) const UNSUPPORTED_RESOLUTION: &str = "The selected agent cannot pause a check after a confirmed match. Choose another agent or turn off automatic pausing.";
+
+// A local-engine turn receives neither the resolution instruction nor its grant.
+pub(super) async fn require_resolution_support(
+    tx: &Transaction<'_>,
+    owner: Uuid,
+    metadata: &JsonValue,
+) -> Result<(), Error> {
+    if crate::dispatch::selects_only_claude_code_agents(tx, owner, metadata)
+        .await
+        .map_err(|e| internal_error(format!("failed to check automation agent: {e}")))?
+    {
+        return Err(bad_request(UNSUPPORTED_RESOLUTION));
+    }
+    Ok(())
+}
+
 async fn selected_agent(
     tx: &Transaction<'_>,
     owner: Uuid,

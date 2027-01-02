@@ -42,6 +42,7 @@ pub(crate) struct ActiveJobLease {
 pub(crate) struct ActiveJobAuthorization {
     pub(crate) space_review: bool,
     pub(crate) adaptive_automation: bool,
+    pub(crate) current_agent: Option<(Uuid, String)>,
     pub(crate) job_id: Uuid,
     pub(crate) project_id: Uuid,
     pub(crate) subject_user_id: Uuid,
@@ -435,6 +436,11 @@ pub(crate) async fn authorize_active_job(
     Ok(ActiveJobAuthorization {
         space_review,
         adaptive_automation,
+        current_agent: payload_uuid(&payload["metadata"]["agent"], "id").zip(
+            payload["metadata"]["agent"]["handle"]
+                .as_str()
+                .and_then(crate::dispatch::normalize_agent_handle),
+        ),
         current_placement,
         job_id: row.get("id"),
         runtime_id,
@@ -529,6 +535,7 @@ mod tests {
         ActiveJobAuthorization {
             space_review: false,
             adaptive_automation: false,
+            current_agent: None,
             job_id: Uuid::new_v4(),
             runtime_id: Uuid::new_v4(),
             lease_attempt: 1,

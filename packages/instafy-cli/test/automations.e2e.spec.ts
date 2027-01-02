@@ -49,7 +49,7 @@ function startMockController(token: string, initialAutomations: MockAutomation[]
     automations: [...initialAutomations] as MockAutomation[],
     eventResponse: { status: 200, body: {} as unknown },
     eventBodies: [] as string[],
-    ignoreMaxSkippedRuns: false,
+    legacyController: false,
     createBodies: [] as Record<string, unknown>[],
     updateBodies: [] as Array<{ automationId: string; body: Record<string, unknown> }>,
     requests: [] as Array<{ method: string | undefined; url: string | undefined; authorization: string | undefined }>,
@@ -84,7 +84,8 @@ function startMockController(token: string, initialAutomations: MockAutomation[]
         name: typeof body.name === "string" ? body.name : "Created automation",
         mode: body.mode ?? "prompt",
         metadata: body.metadata,
-        maxSkippedRuns: state.ignoreMaxSkippedRuns ? undefined : body.maxSkippedRuns,
+        maxSkippedRuns: state.legacyController ? undefined : body.maxSkippedRuns,
+        stopWhenResolved: state.legacyController ? undefined : body.stopWhenResolved,
         scheduleKind: body.scheduleKind,
         intervalHours: body.intervalHours,
         timezone: body.timezone,
@@ -201,40 +202,46 @@ describe("automations cli", () => {
     return { server, state, env };
   }
 
-  it("keeps a private responsibility with the selected agent and edits just its skip limit", async () => {
+  it("keeps the selected agent and changes skipping and stopping independently", async () => {
     const { server, state, projectId } = startMockController("user-token");
     await once(server, "listening");
     try {
       const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
       const args = controllerArgs(projectId, url, "user-token");
       const result = await execCli(["automations", "create", "--name", "Follow up", "--prompt", "Check for updates",
-        "--agent", "@Test_Agent", "--silent-when-nothing-to-report", "--max-skipped-runs", "7", ...args, "--json"]);
+        "--agent", "@Test_Agent", "--silent-when-nothing-to-report", "--max-skipped-runs", "7", "--stop-when-resolved", ...args, "--json"]);
       expect(result.code, result.stderr).toBe(0);
       expect(state.createBodies[0]).toMatchObject({
-        metadata: { agentSelection: { active: ["test_agent"] } }, maxSkippedRuns: 7, silentWhenNothingToReport: true,
+        metadata: { agentSelection: { active: ["test_agent"] } }, maxSkippedRuns: 7, stopWhenResolved: true, silentWhenNothingToReport: true,
       });
       const { id } = JSON.parse(result.stdout);
       const list = await execCli(["automations", "list", ...args, "--json"]);
-      expect(JSON.parse(list.stdout)[0]).toMatchObject({ maxSkippedRuns: 7, agent: "test_agent" });
+      expect(JSON.parse(list.stdout)[0]).toMatchObject({ maxSkippedRuns: 7, stopWhenResolved: true, agent: "test_agent" });
       const human = await execCli(["automations", "list", ...args]);
       expect(human.stdout).toContain("@test_agent");
       expect(human.stdout).toContain("skip limit 7");
-      for (const limit of [2, 0]) {
-        const updated = await execCli(["automations", "update", id, "--max-skipped-runs", String(limit), ...automationArgs(url, "user-token")]);
+      expect(human.stdout).toContain("stop when resolved");
+      for (const flags of [["--max-skipped-runs", "2"], ["--no-stop-when-resolved"], ["--max-skipped-runs", "0"], ["--stop-when-resolved"]]) {
+        const updated = await execCli(["automations", "update", id, ...flags, ...automationArgs(url, "user-token")]);
         expect(updated.code, updated.stderr).toBe(0);
       }
-      expect(state.updateBodies.map(r => r.body)).toEqual([{ maxSkippedRuns: 2 }, { maxSkippedRuns: 0 }]);
+      expect(state.updateBodies.map(r => r.body)).toEqual([
+        { maxSkippedRuns: 2 }, { stopWhenResolved: false }, { maxSkippedRuns: 0 }, { stopWhenResolved: true },
+      ]);
     } finally { await closeServer(server); }
   });
 
-  it("warns about a possible saved schedule when an older server drops the limit, without retrying", async () => {
+  it.each([
+    { flags: ["--max-skipped-runs", "1"] },
+    { flags: ["--stop-when-resolved"] },
+  ])("warns without retrying when an older server ignores $flags", async ({ flags }) => {
     const { server, state, projectId } = startMockController("user-token");
     await once(server, "listening");
     try {
-      state.ignoreMaxSkippedRuns = true;
+      state.legacyController = true;
       const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
       const result = await execCli(["automations", "create", "--name", "Check", "--prompt", "Review changes",
-        "--silent-when-nothing-to-report", "--max-skipped-runs", "1", ...controllerArgs(projectId, url, "user-token"), "--json"]);
+        "--silent-when-nothing-to-report", ...flags, ...controllerArgs(projectId, url, "user-token"), "--json"]);
       expect(result.code).not.toBe(0);
       expect(result.stdout).toBe("");
       expect(result.stderr).toContain("may have been saved");
@@ -242,24 +249,36 @@ describe("automations cli", () => {
     } finally { await closeServer(server); }
   });
 
-  it("rejects malformed or incompatible settings before creating an automation", async () => {
+  const quiet = ["--silent-when-nothing-to-report", "--max-skipped-runs", "1"];
+  it.each([
+    ["--agent", ""], ["--agent", "@!bad"], ["--agent", "agi", "--share-results"],
+    ["--stop-when-resolved"], ["--stop-when-resolved", "--silent-when-nothing-to-report", "--share-results"],
+    ["--mode", "space_review", "--stop-when-resolved"],
+    ["--max-skipped-runs", "2"], [...quiet, "--share-results"], [...quiet, "--schedule-kind", "once", "--run-at", "2030-01-01T00:00:00Z"],
+    ["--silent-when-nothing-to-report", "--max-skipped-runs", "8"], ["--silent-when-nothing-to-report", "--max-skipped-runs", "1.5"],
+    ["--mode", "space_review", "--agent", "agi"], ["--mode", "space_review", ...quiet],
+  ].map(flags => ({ flags })))("rejects invalid create settings before sending $flags", async ({ flags }) => {
     const { server, state, projectId } = startMockController("user-token");
     await once(server, "listening");
     try {
       const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-      const quiet = ["--silent-when-nothing-to-report", "--max-skipped-runs", "1"];
-      for (const flags of [
-        ["--agent", ""], ["--agent", "@!bad"], ["--agent", "agi", "--share-results"],
-        ["--max-skipped-runs", "2"], [...quiet, "--share-results"], [...quiet, "--schedule-kind", "once", "--run-at", "2030-01-01T00:00:00Z"],
-        ["--silent-when-nothing-to-report", "--max-skipped-runs", "8"], ["--silent-when-nothing-to-report", "--max-skipped-runs", "1.5"],
-        ["--mode", "space_review", "--agent", "agi"], ["--mode", "space_review", ...quiet],
-      ]) {
-        const prompt = flags.includes("--mode") ? [] : ["--prompt", "Check changes"];
-        const result = await execCli(["automations", "create", "--name", "Check", ...prompt, ...flags, ...controllerArgs(projectId, url, "user-token")]);
-        expect(result.code, flags.join(" ")).not.toBe(0);
-      }
+      const prompt = flags.includes("--mode") ? [] : ["--prompt", "Check changes"];
+      const result = await execCli(["automations", "create", "--name", "Check", ...prompt, ...flags, ...controllerArgs(projectId, url, "user-token")]);
+      expect(result.code, flags.join(" ")).not.toBe(0);
+      expect(state.requests).toEqual([]);
+    } finally { await closeServer(server); }
+  });
+
+  it.each([
+    { option: ["--max-skipped-runs", "1"] },
+    { option: ["--stop-when-resolved"] },
+  ])("rejects incompatible update settings for $option", async ({ option }) => {
+    const { server, state } = startMockController("user-token");
+    await once(server, "listening");
+    try {
+      const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
       for (const flags of [["--no-silent-when-nothing-to-report"], ["--share-results"], ["--schedule-kind", "once"]]) {
-        const result = await execCli(["automations", "update", randomUUID(), "--max-skipped-runs", "1", ...flags, ...automationArgs(url, "user-token")]);
+        const result = await execCli(["automations", "update", randomUUID(), ...option, ...flags, ...automationArgs(url, "user-token")]);
         expect(result.code, flags.join(" ")).not.toBe(0);
       }
       expect(state.requests).toEqual([]);
@@ -787,6 +806,8 @@ describe("automations cli", () => {
         true,
         false,
       ]);
+      expect(records.map((record) => record.stopWhenResolved)).toEqual([false, false]);
+      expect(humanList.stdout).not.toContain("stop when resolved");
       expect(humanList.stdout).toContain("Quiet findings check");
       expect(humanList.stdout).toContain("Legacy always-report check");
       expect(humanList.stdout.match(/findings only/g)).toHaveLength(1);

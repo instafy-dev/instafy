@@ -3121,6 +3121,22 @@
         ]
       },
       "why": "The same trip on a map where Octo can search the web for this message but research that ends in a page doesn't search first: a map's research is the map's own in every search state, so it stays one building turn, and the map is files that turn must make."
+    },
+    {
+      "id": "waiting-on-local-decision",
+      "message": "I'm waiting for a decision in the travel log in approvals.md before I can book the train.",
+      "expect": {
+        "route": "direct"
+      },
+      "why": "The person is waiting for a change in a local source and intends to handle their next step themselves."
+    },
+    {
+      "id": "watch-public-notice",
+      "message": "Check https://parks.example.org/notices each morning and let me know when the footbridge reopens.",
+      "expect": {
+        "route": "direct"
+      },
+      "why": "A scheduled alert needs the automation skill and an unattended reader. A browser turn cannot set it up."
     }
   ]
 }

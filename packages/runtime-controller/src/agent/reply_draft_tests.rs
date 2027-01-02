@@ -351,6 +351,18 @@ async fn a_reply_draft_reaches_its_conversation_and_is_stored_nowhere() -> anyho
                     Err(error) => assert!(!shown && error == TryRecvError::Empty, "{text}"),
                 }
             }
+            if decision == "agent_evaluation" {
+                let check = json!({"metadata":{
+                    "groupParticipation":{"decision":decision, "reason":"automation_nothing_to_report", "enforcedBy":"runtime-controller"},
+                    "automationCheckSlots":[], "automationStopWhenResolved":true
+                }});
+                pool.get().await?.execute("update agent_jobs set payload=$2 where id=$1", &[&ambient,&PgJson(check)]).await?;
+                for (seq, text) in [(5, "WAIT_RES"), (6, "WAIT_RESOLVED\nConfirmed.")] {
+                    let (status, _) = post_draft(&state, &bearer, draft(&ambient, seq, text)).await?;
+                    assert_eq!(status, StatusCode::OK);
+                    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+                }
+            }
             pool.get().await?.execute("delete from conversation_messages where id = $1", &[&spoke]).await?;
         }
 

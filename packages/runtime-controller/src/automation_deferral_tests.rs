@@ -28,10 +28,13 @@ async fn schedule(h: &Harness) -> anyhow::Result<Uuid> {
             StatusCode::BAD_REQUEST
         );
     }
+    body["metadata"][RESOLVE] = json!(true);
     body["metadata"][MARKER] = json!(["forged"]);
     let (status, result) = h.call("POST", &path, Some(&owner), Some(body)).await?;
     assert_eq!(status, StatusCode::OK, "{result}");
     assert_eq!(result["maxSkippedRuns"], 2);
+    assert_eq!(result["stopWhenResolved"], false);
+    assert!(result["metadata"].get(RESOLVE).is_none());
     assert!(result["metadata"].get(MARKER).is_none());
     Ok(result["id"].as_str().unwrap().parse()?)
 }
@@ -61,10 +64,12 @@ async fn due(h: &Harness, id: Uuid) -> anyhow::Result<JsonValue> {
         lease["payload"]["metadata"]["agent"]["id"],
         json!(h.space.owner_agent)
     );
-    assert!(lease["payload"]["prompt_text"]
-        .as_str()
-        .unwrap()
-        .contains("automations defer --skip"));
+    let prompt = lease["payload"]["prompt_text"].as_str().unwrap();
+    assert_eq!(
+        prompt.contains("automations defer --skip"),
+        claim.max_skipped_runs > 0
+    );
+    assert_eq!(prompt.contains("WAIT_RESOLVED"), claim.stop_when_resolved);
     assert!(lease["payload"].get("spaceAccessRequests").is_none());
     Ok(lease)
 }
@@ -274,6 +279,17 @@ async fn run_now_cannot_defer_or_edit_the_schedule() -> anyhow::Result<()> {
     with_space("defer-run-now", false, |h| async move {
         let id = schedule(&h).await?;
         let path = format!("/automations/{id}");
+        assert_eq!(
+            h.call(
+                "PATCH",
+                &path,
+                Some(&h.token(h.space.owner)),
+                Some(json!({"stopWhenResolved":true}))
+            )
+            .await?
+            .0,
+            StatusCode::OK
+        );
         let (code, result) = h
             .call(
                 "POST",
@@ -305,6 +321,15 @@ async fn run_now_cannot_defer_or_edit_the_schedule() -> anyhow::Result<()> {
             let (code, result) = h.call(verb, url, Some(token), Some(body)).await?;
             assert_eq!(code, StatusCode::FORBIDDEN, "{result}");
         }
+        let job: Uuid = serde_json::from_value(lease["id"].clone())?;
+        let initial = next(&h, id).await?;
+        h.complete(
+            h.space.runtime,
+            job,
+            json!({"outcome":"succeeded","summary":"WAIT_RESOLVED\nManual answer."}),
+        )
+        .await?;
+        assert_eq!(next(&h, id).await?, initial);
         Ok(())
     })
     .await
@@ -316,6 +341,17 @@ async fn built_cli_defers_only_its_leased_quiet_run() -> anyhow::Result<()> {
     let cli = std::env::var("INSTAFY_AUTOMATION_TEST_CLI")?;
     with_space("defer-cli", false, |h| async move {
         let id = schedule(&h).await?;
+        assert_eq!(
+            h.call(
+                "PATCH",
+                &format!("/automations/{id}"),
+                Some(&h.token(h.space.owner)),
+                Some(json!({"stopWhenResolved":true}))
+            )
+            .await?
+            .0,
+            StatusCode::OK
+        );
         let lease = due(&h, id).await?;
         let initial = next(&h, id).await?;
         let job = serde_json::from_value(lease["id"].clone())?;
@@ -359,4 +395,161 @@ async fn built_cli_defers_only_its_leased_quiet_run() -> anyhow::Result<()> {
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+async fn only_a_reported_resolution_from_the_current_launch_pauses_a_wait() -> anyhow::Result<()> {
+    with_space("finite-watch", false, exercise_resolution).await
+}
+
+async fn exercise_resolution(h: Harness) -> anyhow::Result<()> {
+    let s = &h.space;
+    let owner = h.token(s.owner);
+    let endpoint = format!("/projects/{}/automations", s.project_id);
+    let mut body = json!({"name":"Watch", "promptText":"Report once confirmed.", "scheduleKind":"hourly",
+            "runtimeMode":"existing", "stopWhenResolved": true, "metadata":{"agentSelection":{"active":["helper"]}}});
+    assert_eq!(
+        h.call("POST", &endpoint, Some(&owner), Some(body.clone()))
+            .await?
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    body["silentWhenNothingToReport"] = json!(true);
+    let (status, result) = h.call("POST", &endpoint, Some(&owner), Some(body)).await?;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["stopWhenResolved"], true);
+    let id: Uuid = serde_json::from_value(result["id"].clone())?;
+    let path = format!("/automations/{id}");
+    for case in [
+        "notice", "quiet", "failed", "question", "expired", "edit", "empty", "bare", "blank",
+        "resolved",
+    ] {
+        let lease = due(&h, id).await?;
+        let thread: Uuid = serde_json::from_value(lease["conversation_id"].clone())?;
+        let before = conversation_notification_rows(&h.pool, &thread).await?;
+        let token = lease["controller_token"].as_str().unwrap();
+        let job: Uuid = serde_json::from_value(lease["id"].clone())?;
+        if case == "resolved" {
+            // Neither a manual launch nor an overdue tick can replace this grant.
+            let (code, _) = h
+                .call("POST", &format!("{path}/run"), Some(&owner), None)
+                .await?;
+            assert_eq!(code, StatusCode::CONFLICT);
+            sql(
+                &h.pool,
+                "update automations set next_run_at=now()-interval '1 minute' where id=$1",
+                &[&id],
+            )
+            .await?;
+            assert!(claim_due_automations(&h.state)
+                .await?
+                .iter()
+                .all(|r| r.id != id));
+        }
+        let initial = next(&h, id).await?;
+        assert_eq!(
+            h.call("POST", DEFER, Some(token), Some(json!({"skip":1})))
+                .await?
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            h.call(
+                "PATCH",
+                &path,
+                Some(token),
+                Some(json!({"status":"paused"}))
+            )
+            .await?
+            .0,
+            StatusCode::FORBIDDEN
+        );
+        if case == "expired" {
+            sql(
+                &h.pool,
+                "update agent_jobs set lease_expires_at=now()-interval '1 minute' where id=$1",
+                &[&job],
+            )
+            .await?;
+        }
+        if case == "edit" {
+            assert_eq!(
+                h.call(
+                    "PATCH",
+                    &path,
+                    Some(&owner),
+                    Some(json!({"name":"Changed"}))
+                )
+                .await?
+                .0,
+                StatusCode::OK
+            );
+        }
+        let answer = match case {
+            "notice" => json!({"outcome":"succeeded","summary":"I could not read the source."}),
+            "question" => {
+                json!({"outcome":"succeeded","summary":"WAIT_RESOLVED\nConfirm?\n\n1. Yes\n2. No",
+                "artifacts":[{"kind":"agent/choice-question","question":"Confirm?","options":[{"label":"Yes"},{"label":"No"}]}]})
+            }
+            "quiet" => json!({"outcome":"succeeded","summary":"NO_RESPONSE"}),
+            "bare" => json!({"outcome":"succeeded","summary":"WAIT_RESOLVED"}),
+            "blank" => json!({"outcome":"succeeded","summary":" WAIT_RESOLVED\r\n  "}),
+            "empty" => json!({"outcome":"succeeded","summary":"WAIT_RESOLVED\nNO_RESPONSE"}),
+            "failed" => {
+                json!({"outcome":"failed","error_message":"Check failed.","summary":"WAIT_RESOLVED\nUnconfirmed."})
+            }
+            _ => {
+                json!({"outcome":"succeeded","summary":"WAIT_RESOLVED\nThe final confirmation is here."})
+            }
+        };
+        h.complete(s.runtime, job, answer).await?;
+        let paused: bool = sql_one(
+            &h.pool,
+            "select status='paused' and next_run_at is null from automations where id=$1",
+            &[&id],
+        )
+        .await?;
+        assert_eq!(paused, case == "resolved", "{case}");
+        let after = conversation_notification_rows(&h.pool, &thread).await?;
+        if matches!(case, "bare" | "blank" | "failed") {
+            let saved: String = sql_one(
+                &h.pool,
+                "select summary from agent_jobs where id=$1",
+                &[&job],
+            )
+            .await?;
+            assert!(!saved.is_empty() && !saved.contains("WAIT_RESOLVED"));
+        }
+        if !paused {
+            assert_eq!(next(&h, id).await?, initial);
+            if matches!(case, "quiet" | "empty") {
+                assert_eq!(before, after);
+            }
+        } else {
+            let saved: String = sql_one(
+                &h.pool,
+                "select summary from agent_jobs where id=$1",
+                &[&job],
+            )
+            .await?;
+            assert_eq!(saved, "The final confirmation is here.");
+            let notifications: Vec<_> = after
+                .difference(&before)
+                .map(|(_, e, u)| (e.as_str(), *u))
+                .collect();
+            assert_eq!(notifications, [("automation.completed", s.owner)]);
+        }
+    }
+    let (code, resumed) = h
+        .call(
+            "PATCH",
+            &path,
+            Some(&owner),
+            Some(json!({"status":"active","stopWhenResolved":false})),
+        )
+        .await?;
+    assert_eq!(code, StatusCode::OK, "{resumed}");
+    assert_eq!(resumed["stopWhenResolved"], false);
+    assert!(next(&h, id).await? > Utc::now());
+    Ok(())
 }
