@@ -529,6 +529,22 @@ describe("DeferredChatMessageRow", () => {
     expect(container.textContent).not.toContain("Read all loaded messages");
   });
 
+  it("can defer offscreen rows on the first Android page and restore them for Find", async () => {
+    const { Capacitor } = await import("@capacitor/core");
+    vi.spyOn(Capacitor, "getPlatform").mockReturnValue("android");
+    await render({ messageCount: 40 });
+    await intersection(false);
+    expect(container.querySelectorAll("[data-body]")).toHaveLength(3);
+    await render({ messageCount: 50 });
+    await intersection(false, [rows()[0]]);
+    expect(rows()[0].dataset.chatRowDeferred).toBe("true");
+    expect(container.querySelectorAll("[data-body]")).toHaveLength(2);
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true }));
+    });
+    expect(container.querySelectorAll("[data-body]")).toHaveLength(3);
+  });
+
   it("keeps eager rendering when intersection observation is unavailable", async () => {
     vi.stubGlobal("IntersectionObserver", undefined);
     await render();

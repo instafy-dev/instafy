@@ -20,7 +20,6 @@ const OVERSCAN_PX = 1_000;
 // Keep a small, bounded history for reversing a swipe. Replacing a message
 // body also tears down its controls, Markdown and read observer.
 const RECENT_ROW_LIMIT = 12;
-const MIN_DEFERRED_TRANSCRIPT_ROWS = 100;
 type Measurement = { width: number; height: number; viewportWidth: number; layoutKey: string };
 // Geometry only. Immutable message keys disappear with their history-cache data;
 // this must never become a strong map retaining another copy of chat history.
@@ -208,10 +207,12 @@ export function DeferredChatRows({ children, messageCount }: {
   messageCount: number;
 }) {
   const [readAll, setReadAll] = useState(false);
+  // A single page of rich messages can already fill many Android screens.
+  const eagerLimit = Capacitor.getPlatform() === "android" ? 40 : 100;
   // Browser Find must remain able to discover a deferred message. Browsers
   // without beforematch keep the full renderer. See hidden-until-found:
   // https://developer.chrome.com/docs/css-ui/hidden-until-found
-  const enabled = !readAll && messageCount > MIN_DEFERRED_TRANSCRIPT_ROWS &&
+  const enabled = !readAll && messageCount > eagerLimit &&
     typeof IntersectionObserver !== "undefined" &&
     typeof document !== "undefined" && "onbeforematch" in document.documentElement;
   const observer = useMemo(() => createRowObserver(enabled), [enabled]);
