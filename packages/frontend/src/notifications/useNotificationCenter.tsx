@@ -83,6 +83,10 @@ export function useNotificationCenter({ userId, accessToken, navigate, chatName,
   navigate: (url: string, resume?: "reply") => void;
   chatName?: (conversationId: string) => string | null;
 }): HomeNotifications {
+  // Studio can replace its navigation callback on every chat update. Keep
+  // queued actions current without restarting the 30-second Desktop poll.
+  const navigateRef = useRef(navigate);
+  useLayoutEffect(() => { navigateRef.current = navigate; }, [navigate]);
   const chatNameRef = useRef(chatName);
   chatNameRef.current = chatName;
   const identity = useRef({ userId, accessToken });
@@ -334,8 +338,8 @@ export function useNotificationCenter({ userId, accessToken, navigate, chatName,
           }, onClose: () => replyByToast.current.delete(id), onAction: () => {
             if (!current()) return;
             void acknowledge(item.id, "read").then(() => refresh()).catch(() => {});
-            if (conversationId) navigate(item.url, "reply");
-            else navigate(item.url);
+            if (conversationId) navigateRef.current(item.url, "reply");
+            else navigateRef.current(item.url);
           } });
         } else {
           presented = await notifyAssistantMessage({ title: "Instafy", body: prefs.hidePreviews ? "You have a new notification." : item.body, url: item.url, eventId: item.id, accountId: userId });
@@ -359,7 +363,7 @@ export function useNotificationCenter({ userId, accessToken, navigate, chatName,
     const stopDesktop = startDesktopNotificationPolling(userId, POLL_ACTIVE_MS, () => void poll({ check: true }),
       () => baseline.current?.since ?? null, current);
     return () => { stopped = true; stopDesktop?.(); pollRef.current = null; window.removeEventListener(NOTIFICATION_RECEIVED_EVENT, receive); };
-  }, [accessToken, acknowledge, current, localPreferences, navigate, refresh, session, showStatus, userId]);
+  }, [accessToken, acknowledge, current, localPreferences, refresh, session, showStatus, userId]);
 
   useEffect(() => {
     if (!activeProjectId || !userId || !accessToken) return;

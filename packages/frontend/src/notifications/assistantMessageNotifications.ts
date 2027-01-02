@@ -236,7 +236,7 @@ export async function notifyAssistantMessage(payload: DesktopNotificationPayload
       const notification = new Notification(payload.title, {
         body: payload.body ?? "",
         data: { url, eventId: payload.eventId, accountId: payload.accountId },
-        tag: payload.eventId,
+        tag: `${payload.accountId}:${payload.eventId}`,
       });
       logNotificationDebug("browser notification displayed", {
         title: payload.title,

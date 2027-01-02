@@ -267,11 +267,12 @@ safely. iOS continues to detach its OS token before server cleanup. Android's du
 in-app center remains available.
 
 Registrations and presentation state are scoped to the authenticated account.
-Sign-out/account changes remove the previous account's registration and clear
-local presentation state. External envelopes include `accountId`; clients reject
-another account's presentation and pending navigation. Offline sign-out cannot
-guarantee immediate server cleanup; generic lock-screen content and account
-checks limit exposure until cleanup succeeds.
+Switching between retained logins keeps their registrations. Signing out or
+replacing the login in a slot closes its local presentation gate and requests
+removal of its registration. External envelopes include `accountId` so clients
+can validate the recipient before presentation and again on activation.
+Offline sign-out can delay server cleanup. Generic lock-screen content and
+account checks limit exposure until cleanup succeeds.
 
 ### Device alert switch
 
@@ -339,15 +340,20 @@ An open Desktop chat must have window focus to mark incoming replies read.
 Minimized windows can still report visible chat rows to Electron.
 Older Desktop shells continue to use the active login.
 
-Web tabs share one browser push subscription. A focused tab leaves presentation
-to Web Push only when the controller has confirmed registration for that tab's
-login and the service worker accepts that login. A tab on a different login
-can still show in-app alerts according to its preferences. Signing out of
-that tab leaves the other login's confirmed subscription in place.
-When a web alert is clicked, the service worker asks open tabs which one
-has the matching login before sending the destination. That tab checks
-the login again and opens the destination in place. If no tab responds
-with a match, the browser can open a new tab. The link cannot switch logins.
+Web Push is opt-in per login on this browser. The default login keeps the
+app's existing service worker registration. Additional logins use the same
+worker script with separate push-only scopes. Each login registers when
+opened with alerts enabled. If a browser cannot register an additional
+subscription, the other subscriptions stay intact. The activity feed
+remains available. A tab defers local presentation only when the controller
+and worker both confirm ownership. Tags and presentation claims include
+both account and event so a shared event cannot replace another login's alert.
+
+On a click the worker prefers a tab already showing the account. Otherwise
+it asks a Studio tab with the retained login to switch. A cold start opens
+Studio and checks which accounts are available before sending the destination.
+The tab validates the event and any switch the same way as Desktop. Only an
+activation from the app's own worker can request this switch.
 
 Clicking a Desktop alert returns to the window that presented it. Studio checks
 that the login still exists and that its controller still lists the exact event

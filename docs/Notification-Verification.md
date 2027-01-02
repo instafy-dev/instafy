@@ -11,8 +11,10 @@ permissions.
    Switch back to A and wait for Studio to load.
 2. Minimize the window. After it loses focus, create a new assistant reply in
    B's chat. Wait for a native notification. Verify that only B's ledger lists
-   the event and that it is seen but still unread. Check that the alert contains
-   no account address, project name, chat title or message text.
+   the event and that it is seen but still unread. Keep A's chat active
+   with updates more frequent than the 30-second poll. Check the alert
+   appears once and stays unread across two polls. Verify it contains no
+   account address, project name, chat title or message text.
 3. Click the actual system banner or its entry in Notification Center. Check
    that the window restores and focuses, B is selected, and the expected space,
    chat and message are visible. Check that B's event is now read.
@@ -23,6 +25,25 @@ permissions.
 5. Remove the test logins and temporary profile. Record the OS, app build,
    delivery and routing results. A simulated Electron click alone does not
    verify the OS handoff.
+
+## Web account switching smoke test
+
+Use one temporary browser profile with two logins. Record whether the browser
+received an actual provider delivery or a simulated push. Check the system
+notification click separately from a worker event replay.
+
+1. Enable alerts for A. Switch to B with alerts off. Send A an event, then
+   click its alert. Check the exact account, space and chat, and one read
+   receipt from A. Signing out of B must leave A's subscription intact.
+2. Enable both logins. Verify distinct subscriptions and repeat in each
+   direction with one tab, two tabs and no open tab. When the destination
+   already has a tab, only that tab should receive the destination.
+3. Try a canceled switch with a draft, revoke access during confirmation,
+   and paste a copied link while using a different login. Verify that no
+   action changes the login or marks the event read.
+4. Sign out of one login. A late push for it must not display a preview.
+   Confirm the remaining login can receive its own event. Remove the test
+   logins and temporary profile.
 
 ## Recent chats on web and Desktop
 

@@ -18,7 +18,9 @@ Verify the state and unattended access. Test web sources with `instafy web read 
 
 For an offer or missing timing, use one `request_choice` if available, otherwise ask in words. Ask only on the card. Say what earns a private ping and when checks end. Offer two choices: a specific time just after each source update (otherwise daily) and “No thanks”. Never check more often than the source updates. The hourly alternatives below are only for a request faster than hourly. Wait. A decline changes nothing. Drop it unless they reopen it.
 
-On acceptance or an explicit alert with timing, create one private recurring prompt in this space with the Current agent handle, `--agent <handle> --silent-when-nothing-to-report`. Save the source, observed baseline, condition and limits. Specify read-only checks, no state files or outside actions unless authorized.
+On acceptance or an explicit timed alert, create one private recurring prompt here with the Current agent handle, `--agent <handle> --silent-when-nothing-to-report`. Save the source, observed baseline, condition and limits. Specify read-only checks, no state files or outside actions unless authorized.
+
+Never start or resume a conversation goal to monitor. Confirm the save and finish.
 
 - For a single wait, add `--stop-when-resolved` and verify `stopWhenResolved` was saved. The scheduled run gets the reporting instructions automatically. Require evidence for the entire condition. Stay quiet while pending.
 - For ongoing alerts leave that flag off. For changes, save initial values in the prompt and compare against source history. Never assume a previous state.

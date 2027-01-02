@@ -1,3 +1,4 @@
+import { currentAccountSlot, DEFAULT_SLOT, storedAccounts } from "../auth/accountSlots";
 import { getNotificationSession } from "./notificationSession";
 import { buildNotificationClickUrl, canonicalNotificationUrl, UUID_PATTERN } from "./notificationContract";
 export const NOTIFICATION_RECEIVED_EVENT = "instafy:notification-received";
@@ -65,52 +66,85 @@ export async function releaseNotificationPresentation(accountId: string, eventId
     });
   } catch { /* The event remains unread in Home. */ }
 }
-// A PushSubscription belongs to the browser profile. A different signed-in
-// tab can own it. Read both the service worker gate and the last confirmed
-// registration in one transaction before deferring a foreground alert.
-export async function webPushOwnership(releasing?: string) {
+// Push subscriptions belong to a service worker registration. Keep the
+// existing default login on the app worker and isolate each additional login.
+export function webPushScope(slot = currentAccountSlot) {
+  return slot === DEFAULT_SLOT ? "/" : `/instafy-push/${slot}/`;
+}
+
+// Keep these keys in sync with public/sw.js. Presentation claims still dedupe
+// by account/event across all tabs and registrations.
+function pushKey(key: string, slot = currentAccountSlot) {
+  const scope = webPushScope(slot);
+  return scope === "/" ? key : `${key}:${scope}`;
+}
+
+// A login can still own the old shared root registration or a duplicate
+// sign-in. Close its other gates atomically on confirmation and on release,
+// including a sign-out before the new subscription has been registered.
+function retireOtherGates(store: IDBObjectStore, userId: string) {
+  const retired: string[] = [];
+  const slots = new Set([DEFAULT_SLOT]);
+  for (const account of storedAccounts()) if (account.userId === userId) slots.add(account.slot);
+  slots.delete(currentAccountSlot);
+  for (const slot of slots) {
+    const key = pushKey("web-push-owner", slot);
+    const previous = store.get(key);
+    previous.onsuccess = () => {
+      if (previous.result !== userId) return;
+      store.delete(key);
+      retired.push(webPushScope(slot));
+    };
+  }
+  return retired;
+}
+
+export async function webPushOwnership(change?: { confirm: string } | { release: string }) {
   try {
     const db = await openPresentationDatabase();
-    return await new Promise<{ active: unknown; registered: unknown }>((resolve, reject) => {
-      const tx = db.transaction("presentation", releasing ? "readwrite" : "readonly");
+    return await new Promise<{ active: unknown; registered: unknown; retired: string[] }>((resolve, reject) => {
+      const tx = db.transaction("presentation", change ? "readwrite" : "readonly");
       const store = tx.objectStore("presentation");
-      const active = store.get("active-account");
-      const registered = store.get("web-push-owner");
-      if (releasing) registered.onsuccess = () => {
-        if (registered.result === releasing) store.delete("web-push-owner");
-      };
-      tx.oncomplete = () => { db.close(); resolve({ active: active.result, registered: registered.result }); };
+      const activeKey = pushKey("active-account");
+      const ownerKey = pushKey("web-push-owner");
+      const active = store.get(activeKey);
+      const registered = store.get(ownerKey);
+      let retired: string[] = [];
+      if (change && "release" in change) {
+        retired = retireOtherGates(store, change.release);
+        registered.onsuccess = () => {
+          if (registered.result === change.release) store.delete(ownerKey);
+        };
+      } else if (change && getNotificationSession()?.userId === change.confirm) {
+        retired = retireOtherGates(store, change.confirm);
+        store.put(change.confirm, activeKey);
+        store.put(change.confirm, ownerKey);
+      }
+      tx.oncomplete = () => { db.close(); resolve({ active: active.result, registered: registered.result, retired }); };
       tx.onabort = () => { db.close(); reject(tx.error); };
     });
   } catch { return null; }
 }
 
-export async function publishNotificationAccount(
-  accountId: string | null,
-  options?: { confirmedWebPush?: boolean; releasing?: string },
-): Promise<void> {
+export async function publishNotificationAccount(accountId: string | null, options?: { releasing: string }): Promise<void> {
   try {
     const db = await openPresentationDatabase();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction("presentation", "readwrite");
       const store = tx.objectStore("presentation");
+      const key = pushKey("active-account");
       if (options?.releasing) {
-        const owner = store.get("active-account");
+        const owner = store.get(key);
         owner.onsuccess = () => {
-          if (owner.result === options.releasing) store.put(null, "active-account");
+          if (owner.result === options.releasing) store.put(null, key);
         };
-      } else if (!options?.confirmedWebPush || getNotificationSession()?.userId === accountId) {
-        store.put(accountId, "active-account");
-        if (options?.confirmedWebPush) store.put(accountId, "web-push-owner");
-      }
+      } else store.put(accountId, key);
       tx.oncomplete = () => { db.close(); resolve(); };
       tx.onabort = () => { db.close(); reject(tx.error); };
     });
   } catch { /* Push fails closed without account state. */ }
-  if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
-    navigator.serviceWorker.controller?.postMessage({ type: "instafy:notification-account", accountId });
-  }
 }
+
 export function routeNotificationClick(payload: unknown): boolean {
   if (!payload || typeof payload !== "object") return false;
   const value = payload as Record<string, unknown>;

@@ -6,6 +6,11 @@ const CACHE_PREFIX = "instafy-static-";
 const APP_SHELL_URL = "/index.html";
 const SW_PUSH_DEBUG_EVENT = "instafy:sw-push-debug";
 
+// Each additional login has a push-only registration. Only the root
+// registration owns the app shell. See notificationPresentation.ts.
+const pushScope = self.registration?.scope ? new URL(self.registration.scope).pathname : "/";
+const pushSuffix = pushScope === "/" ? "" : `:${pushScope}`;
+
 const PRECACHE_URLS = [
   APP_SHELL_URL,
   "/manifest.webmanifest?v=5",
@@ -89,6 +94,7 @@ async function precacheBuildAssets(cache) {
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();
+  if (pushSuffix) return;
   event.waitUntil(
     (async () => {
       const cache = await caches.open(STATIC_CACHE_NAME);
@@ -107,6 +113,7 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
+  if (pushSuffix) return;
   event.waitUntil(
     (async () => {
       const keys = await caches.keys();
@@ -124,6 +131,7 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("fetch", (event) => {
+  if (pushSuffix) return;
   const request = event.request;
   if (request.method !== "GET") {
     return;
@@ -208,19 +216,19 @@ function notificationDatabase() {
     request.onerror = () => reject(request.error);
   });
 }
-async function notificationAccountAndClaim(accountId, eventId, claim) {
+async function notificationAccount(accountId, claimEventId) {
   const db = await notificationDatabase();
   return new Promise((resolve) => {
     const tx = db.transaction("presentation", "readwrite");
     const store = tx.objectStore("presentation");
-    let accepted = false;
-    const account = store.get("active-account");
-    account.onsuccess = () => {
-      if (account.result !== accountId) return;
-      // Acceptance means this account may present, not that the event was new.
-      // userVisibleOnly still requires displaying valid same-account retries.
-      accepted = true;
-      if (!claim) return;
+    let accepted = null;
+    const account = store.get("active-account" + pushSuffix);
+    const owner = store.get("web-push-owner" + pushSuffix);
+    owner.onsuccess = () => {
+      if (!account.result) { accepted = "signed-out"; return; }
+      if (account.result !== accountId || owner.result !== accountId) return;
+      accepted = "match";
+      if (!claimEventId) return;
       const old = store.openCursor();
       old.onsuccess = () => {
         const cursor = old.result;
@@ -228,11 +236,11 @@ async function notificationAccountAndClaim(accountId, eventId, claim) {
         if (typeof cursor.value === "number" && cursor.value < Date.now() - 30 * 24 * 60 * 60 * 1000) cursor.delete();
         cursor.continue();
       };
-      store.add(Date.now(), `${accountId}:${eventId}`);
+      store.add(Date.now(), `${accountId}:${claimEventId}`);
     };
     tx.oncomplete = () => { db.close(); resolve(accepted); };
     // A duplicate claim aborts the write transaction but does not revoke the
-    // account match read within it. Account mismatches remain false.
+    // account match read within it. Mismatches remain null.
     tx.onabort = () => { db.close(); resolve(accepted); };
     tx.onerror = () => {};
   });
@@ -267,23 +275,39 @@ const SAFE_NOTIFICATION_TEMPLATES = new Map([
   ["You’re invited to a live group. Open the chat to join.", "Group invitation"],
   ["Someone joined your live group.", "Group update"],
 ]);
-// A browser has one push registration, but each tab has its own login. Ask
+// Tabs can have different active logins. Probe for the best tab
 // without sending the destination. Frozen tabs and older clients may not reply.
 async function notificationWindows(accountId) {
   const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-  return Promise.all(windows.filter(client => client.frameType !== "nested").map(client =>
-    new Promise(resolve => {
-      const { port1, port2 } = new MessageChannel();
-      const timeout = setTimeout(() => finish(null), 500);
-      function finish(owner) {
-        clearTimeout(timeout);
-        port1.close();
-        resolve({ client, owner });
-      }
-      port1.onmessage = event => finish(event.data);
-      try { client.postMessage({ type: "instafy:notification-owner", accountId }, [port2]); }
-      catch { finish(null); }
-    })));
+  return Promise.all(windows.filter(client => client.frameType !== "nested")
+    .map(client => probeNotificationWindow(client, accountId)));
+}
+function probeNotificationWindow(client, accountId) {
+  return new Promise(resolve => {
+    const { port1, port2 } = new MessageChannel();
+    const timeout = setTimeout(() => finish(null), 500);
+    function finish(owner) {
+      clearTimeout(timeout);
+      port1.close();
+      resolve({ client, owner });
+    }
+    port1.onmessage = event => finish(event.data);
+    try { client.postMessage({ type: "instafy:notification-owner", accountId }, [port2]); }
+    catch { finish(null); }
+  });
+}
+
+async function openNotificationWindow(accountId) {
+  // A new tab restores the last selected login, which may be different.
+  // Wait for Studio to install its guard before sending the destination.
+  const client = await self.clients.openWindow("/studio");
+  if (!client) return;
+  const deadline = Date.now() + 10_000;
+  do {
+    const result = await probeNotificationWindow(client, accountId);
+    if (result.owner === "match" || result.owner === "retained" || result.owner === "signed-out") return result;
+    await new Promise(resolve => setTimeout(resolve, 200));
+  } while (Date.now() < deadline);
 }
 self.addEventListener("push", (event) => {
   event.waitUntil((async () => {
@@ -293,19 +317,19 @@ self.addEventListener("push", (event) => {
     const url = canonicalPushUrl(payload.url);
     if (!url) return;
     try {
-      if (!(await notificationAccountAndClaim(payload.accountId, payload.eventId, false))) return;
+      if (await notificationAccount(payload.accountId) !== "match") return;
       const windows = await notificationWindows(payload.accountId);
       // userVisibleOnly requires displaying every valid push, including retries
       // and focused windows (WebKit can revoke permission for silent pushes).
       // The stable tag replaces an earlier OS notification where supported.
       // matchAll awaited above; a sign-out or account switch may have happened
       // meanwhile. The atomic second account check must gate presentation too.
-      if (!(await notificationAccountAndClaim(payload.accountId, payload.eventId, true))) return;
+      if (await notificationAccount(payload.accountId, payload.eventId) !== "match") return;
       broadcastPush(windows, { type: "instafy:notification-received", accountId: payload.accountId, eventId: payload.eventId, url });
       const title = SAFE_NOTIFICATION_TEMPLATES.get(payload.body);
       await self.registration.showNotification(title ?? "Instafy", {
         body: title ? payload.body : "You have a new notification.",
-        tag: payload.eventId,
+        tag: `${payload.accountId}:${payload.eventId}`,
         renotify: false,
         data: { url, eventId: payload.eventId, accountId: payload.accountId },
       });
@@ -313,17 +337,6 @@ self.addEventListener("push", (event) => {
     } catch { /* Fail closed; durable notification remains in the center. */ }
   })());
 });
-async function notificationClickAccount(accountId) {
-  try {
-    const db = await notificationDatabase();
-    const account = await new Promise((resolve, reject) => {
-      const request = db.transaction("presentation").objectStore("presentation").get("active-account");
-      request.onsuccess = () => { db.close(); resolve(request.result); };
-      request.onerror = () => { db.close(); reject(request.error); };
-    });
-    return !account ? "signed-out" : account === accountId ? "match" : null;
-  } catch { return null; }
-}
 self.addEventListener("notificationclick", (event) => {
   event.notification?.close?.();
   const payload = event.notification?.data;
@@ -336,20 +349,29 @@ self.addEventListener("notificationclick", (event) => {
     target.searchParams.set("notificationEventId", payload.eventId.toLowerCase());
     target.searchParams.set("notificationAccountId", payload.accountId.toLowerCase());
     const destination = `${target.pathname}${target.search}`;
-    if (!(await notificationClickAccount(payload.accountId))) return;
+    const allowed = await notificationAccount(payload.accountId);
+    if (!allowed) return;
     const windows = await notificationWindows(payload.accountId);
     // Revalidate after the asynchronous window lookup, including signed-out
     // clicks that changed to a different signed-in account during the lookup.
-    const allowed = await notificationClickAccount(payload.accountId);
-    if (!allowed) return;
-    const targetTab = windows.find(({ owner }) => owner === allowed);
-    if (targetTab) {
-      const { client } = targetTab;
-      if (allowed === "signed-out") await client.navigate(destination);
-      else client.postMessage({ type: "instafy:notification-click", accountId: payload.accountId, eventId: payload.eventId, url });
-      await client.focus();
-      return;
+    if (await notificationAccount(payload.accountId) !== allowed) return;
+    let tab = windows.find(({ owner }) => owner === allowed);
+    if (!tab && allowed === "signed-out") return self.clients.openWindow?.(destination);
+    tab ??= windows.find(({ owner }) => owner === "retained");
+    if (!tab && self.clients.openWindow) {
+      tab = await openNotificationWindow(payload.accountId);
+      if (await notificationAccount(payload.accountId) !== allowed) return;
     }
-    if (self.clients.openWindow) await self.clients.openWindow(destination);
-  })());
+    if (!tab) return;
+    if (tab.owner === "signed-out") {
+      // The new tab may restore a signed-out login even while the recipient is retained.
+      await tab.client.navigate(destination);
+    } else {
+      tab.client.postMessage({
+        type: tab.owner === "retained" ? "instafy:notification-switch" : "instafy:notification-click",
+        accountId: payload.accountId, eventId: payload.eventId, url,
+      });
+    }
+    await tab.client.focus();
+  })().catch(() => { /* Keep the item unread on lookup or navigation failure. */ }));
 });
