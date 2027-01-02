@@ -416,6 +416,7 @@ describe("Studio viewport and software-keyboard state", () => {
       transcript.focus();
       expect(state.keyboardMotion).toBe("closing");
       expect(state.dismissStartPx).toBe(464);
+      expect(state.waitingForDismissResize).toBe(true);
       expect(state.viewportHeightPx).toBe(800);
     });
     // A full-width resize can carry WebKit's old scale for one frame.
@@ -426,7 +427,10 @@ describe("Studio viewport and software-keyboard state", () => {
     // A queued native hide can arrive after the resize but before a stale echo.
     await resize(800, 800); await keyboardWillHide(); await resize(470, 470);
     expect(state.viewportHeightPx).toBe(800);
+    await resize(464, 464);
+    expect(state.viewportHeightPx).toBe(800);
     expect(state.dismissStartPx).toBe(464);
+    expect(state.waitingForDismissResize).toBeUndefined();
     expect(document.activeElement).toBe(transcript);
     expect(state.keyboardOpen).toBe(false);
   });

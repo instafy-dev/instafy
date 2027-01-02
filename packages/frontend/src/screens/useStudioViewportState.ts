@@ -61,6 +61,7 @@ export function useStudioViewportState({
   trackPreviewKeyboard = trackKeyboard,
 }: { trackKeyboard: boolean; trackPreviewKeyboard?: boolean }) {
   const [dismissStartPx, setDismissStartPx] = useState<number>();
+  const [waitingForDismissResize, setWaitingForDismissResize] = useState(false);
   const [keyboardMotion, setKeyboardMotion] = useState<"opening" | "closing">();
   const [state, setState] = useState<{ viewportHeightPx: number | null; rotating?: boolean; rotationStartPx?: number; keyboardOpen: boolean; previewKeyboardOpen: boolean }>({
     viewportHeightPx: null, keyboardOpen: false, previewKeyboardOpen: false,
@@ -236,6 +237,10 @@ export function useStudioViewportState({
         height = keyboardViewports.get(fromWidth) ?? height;
         open = true;
       }
+      // Release once. A stale keyboard-sized resize must not pause the draft again.
+      if (hidePending && (!keyboard || !("closingAtHeight" in keyboard) || innerHeight > keyboard.closingAtHeight + 1)) {
+        setWaitingForDismissResize(false);
+      }
       // Let 100dvh follow a desktop resize in the same frame. A pixel override
       // would leave the composer at the old bottom until React commits. For a
       // focused touch preview, commit height and compact chrome together so
@@ -272,6 +277,7 @@ export function useStudioViewportState({
       if (frameId !== null && typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(frameId);
       const update = () => {
         if (motion === "closing") {
+          setWaitingForDismissResize(!!next && "closingAtHeight" in next);
           setDismissStartPx(next && "closingAtHeight" in next ? next.closingAtHeight : keyboardViewports.get(window.innerWidth));
         }
         setKeyboardMotion(motion);
@@ -413,6 +419,7 @@ export function useStudioViewportState({
 
   return {
     keyboardMotion,
+    waitingForDismissResize: keyboardMotion === "closing" && waitingForDismissResize || undefined,
     dismissStartPx: keyboardMotion === "closing" && !state.keyboardOpen ? dismissStartPx : undefined,
     rotating: state.rotating || undefined,
     rotationStartPx: state.rotationStartPx,
