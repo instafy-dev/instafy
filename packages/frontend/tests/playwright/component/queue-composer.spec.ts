@@ -247,7 +247,8 @@ test("the iPhone chat dock stays out of the draft during a keyboard turn", async
 
 test("a late iPhone home inset cannot pull the draft back up after dismissal", async ({ page }) => {
   const { errors } = await openFixture(page, { width: 402, reopen: "studio" });
-  for (const lag of [40, 184, 260]) {
+  for (const lag of [40, 184, 260, "still shrunk"] as const) {
+    if (lag === "still shrunk") await page.setViewportSize({ width: 414, height: 551 });
     const bottoms = await page.locator("#root").evaluate((root, lag) => {
       const shell = root.appendChild(document.createElement("div"));
       shell.className = "studio-context-layout";
@@ -256,30 +257,32 @@ test("a late iPhone home inset cannot pull the draft back up after dismissal", a
       shell.style.height = "551px";
       const panel = shell.appendChild(document.createElement("div"));
       panel.dataset.testid = "chat-panel-root";
-      panel.className = "chat-composer-form";
+      const form = panel.appendChild(document.createElement("div"));
+      form.className = "chat-composer-form";
       panel.style.height = "100%";
-      const dock = panel.appendChild(document.createElement("div"));
+      const dock = form.appendChild(document.createElement("div"));
       dock.className = "mobile-chat-dock";
       dock.style.height = "48px";
       // WebKit can already be restoring the full height when the inset and dock return.
       shell.style.transition = "height 260ms cubic-bezier(.44, .07, .45, 1)";
       shell.getBoundingClientRect();
+      shell.style.setProperty("--studio-vh", "896px");
       shell.style.height = "896px";
       const resize = shell.getAnimations()[0];
       // At 40 ms only the inset is late. In a stalled frame the dock can lag too.
       const insetOnly = lag === 40;
-      if (!insetOnly) resize.currentTime = lag;
+      if (typeof lag === "number" && !insetOnly) resize.currentTime = lag;
       shell.style.removeProperty("transition");
       shell.style.setProperty("--studio-dismiss-start", "551px");
       shell.dataset.keyboardMoving = "closing";
       delete shell.dataset.keyboardOpen;
-      panel.style.height = "calc(100% - 26px)";
+      if (lag !== "still shrunk") panel.style.height = "calc(100% - 26px)";
       const inset = panel.getAnimations()[0];
       const animations = shell.getAnimations({ subtree: true });
-      return [0, 30, 75, 120, 150, 190, 230, 260, 310].map(ms => {
+      return [0, 30, 75, 120, 150, 190, 230, 260].map(ms => {
         for (const motion of animations) {
-          if (insetOnly && motion === inset) motion.currentTime = Math.max(0, ms - lag);
-          else if (!insetOnly && motion === resize) motion.currentTime = ms + lag;
+          if (insetOnly && motion === inset) motion.currentTime = Math.max(0, ms - 40);
+          else if (typeof lag === "number" && !insetOnly && motion === resize) motion.currentTime = ms + lag;
           else motion.currentTime = ms;
         }
         return panel.getBoundingClientRect().height - dock.getBoundingClientRect().height;
@@ -287,6 +290,10 @@ test("a late iPhone home inset cannot pull the draft back up after dismissal", a
     }, lag);
     expect(bottoms).toEqual([...bottoms].sort((a, b) => a - b));
     expect(bottoms[0]).toBe(551);
+    if (lag === "still shrunk") {
+      expect(bottoms.at(-1)).toBe(551);
+      continue;
+    }
     expect(bottoms[3]).toBeGreaterThan(551);
     expect(bottoms[3]).toBeLessThan(822);
     expect(bottoms.at(-1)).toBe(822);

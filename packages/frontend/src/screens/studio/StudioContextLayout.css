@@ -31,7 +31,12 @@
 }
 
 @keyframes studio-keyboard-dismiss {
-  from { height: var(--studio-dismiss-start, var(--studio-vh, 100dvh)); min-height: var(--studio-dismiss-start, var(--studio-vh, 100dvh)); }
+  from { height: var(--dismiss-from); min-height: var(--dismiss-from); }
+  to { height: var(--dismiss-to); min-height: var(--dismiss-to); }
+}
+
+@keyframes studio-restore-inset {
+  from { height: 100%; }
 }
 
 @keyframes studio-restore-dock {
@@ -60,15 +65,21 @@
       /* WebKit can already have grown the viewport before restoring the dock.
          Start both from the last open layout on the same frame. */
       &:not([data-keyboard-open]) {
+        --dismiss-from: var(--studio-dismiss-start, var(--studio-vh, 100dvh));
+        --dismiss-to: min(var(--studio-vh, 100dvh), 100dvh);
         transition: none;
-        animation: studio-keyboard-dismiss var(--keyboard-timing);
+        animation: studio-keyboard-dismiss var(--keyboard-timing) both;
       }
       /* The home inset and dock can return a few frames late. Finish
          both before the viewport stops to avoid pulling the draft back up. */
       & [data-testid="chat-panel-root"] {
-        transition-duration: 150ms;
+        transition: none;
+        animation: studio-restore-inset var(--keyboard-timing);
+        animation-duration: 150ms;
       }
       & .chat-composer-form .mobile-chat-dock {
+        /* Do not push the draft up while WebKit is still keyboard-sized. */
+        max-height: max(0px, 100dvh - var(--studio-dismiss-start, 0px));
         overflow: clip;
         animation: studio-restore-dock var(--keyboard-timing);
         animation-duration: 150ms;
