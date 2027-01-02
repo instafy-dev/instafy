@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Hosted-only replacement for `playwright install --with-deps chromium` in the
-// two Shared Browser children. GitHub's ubuntu-24.04 image already ships every
+// Shared Browser jobs, including co-browsing. GitHub's ubuntu-24.04 image ships every
 // Chromium library and xvfb. Playwright's own apt call accepts no options, so
 // it also upgrades installed packages and adds CJK, Thai and X11 core fonts
 // that no Shared fixture renders; on 2026-10-26 a 33 kB/s mirror made that

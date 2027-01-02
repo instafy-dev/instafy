@@ -1957,8 +1957,12 @@ They retain strict field/type checks and the existing finite-value and viewport
 bounds; successful integer-coordinate clicks alone are insufficient coverage.
 
 The **Shared Browser co-browsing** job runs alongside both component shards
-on one GitHub-hosted Ubuntu runner. It uses the locked Chromium browser and
-needs no Codex submodule. Its seven-day `shared-cobrowsing` artifact is
+on one GitHub-hosted Ubuntu 24.04 x64 runner. It installs the locked Chromium
+browser and runs `node scripts/ensure-hosted-chromium-host.mjs install` in
+the same ten-minute step. This checks both browser executables and requests
+only missing reviewed packages from Ubuntu. Both component shards keep
+Playwright's full `--with-deps` install. Co-browsing needs no Codex submodule.
+Its seven-day `shared-cobrowsing` artifact is
 separate from the two `browser-ui-rendering-*` component receipts.
 Two fixtures run at a time. Page reading and step timing start first because
 they deliberately wait on slow sites. Each fixture has its own disposable
