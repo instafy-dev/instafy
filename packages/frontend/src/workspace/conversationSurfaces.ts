@@ -42,6 +42,9 @@ export type ConversationSurfaces = {
   artifactPicked?: boolean;
   /** Explicit History choice scoped to one open view. Never restored with the layout. */
   artifactVersion?: ArtifactVersion & { id: string };
+  /** The views chosen here, latest first. Never saved. Each choice makes a new
+   * list, also of the same views, and nothing else does: SitePreviewCard waits
+   * for one while its site starts. */
   recentViews?: string[];
   split: boolean;
   ratio: number;
@@ -305,11 +308,11 @@ export function useConversationSurfacesOwner(history?: ChatHistory | null, onLos
 }
 
 function rememberView(state: ConversationSurfaces, id: string) {
-  return [id, ...(state.recentViews ?? []).filter(previous => previous !== id)].slice(0, MAX_FILES + MAX_SITE_PREVIEWS + 1);
+  return [id, ...(state.recentViews ?? []).filter(previous => previous !== id)].slice(0, MAX_FILES + MAX_SITE_PREVIEWS + 2);
 }
 
 export function selectConversationView(state: ConversationSurfaces, id: string): ConversationSurfaces {
-  if (id === "chat") return state.activeId === id ? state : { ...state, activeId: id };
+  if (id === "chat") return state.activeId === id ? state : { ...state, activeId: id, recentViews: rememberView(state, id) };
   // Merely revealing a browser (including an automatic approval prompt)
   // must not opt a split-view chat into browser control.
   const artifactId = id === "browser" ? (state.artifactId === null ? null : undefined) : id;
@@ -350,6 +353,7 @@ export function showPromptView(state: ConversationSurfaces): ConversationSurface
 export function openConversationFile(state: ConversationSurfaces, file: ConversationFileView): ConversationSurfaces {
   return {
     ...selectConversationView(state, file.id),
+    recentViews: rememberView(state, file.id),
     files: state.files.some(item => item.id === file.id)
       ? state.files.map(item => item.id === file.id ? file : item)
       : [...state.files, file].slice(-MAX_FILES),
@@ -379,6 +383,7 @@ export function openConversationPreview(state: ConversationSurfaces, preview: { 
   };
   return {
     ...selectConversationView(state, view.id),
+    recentViews: rememberView(state, view.id),
     previews: state.previews.some(item => item.id === view.id)
       ? state.previews.map(item => item.id === view.id ? { ...item, ...view } : item)
       : [...state.previews, view].slice(-MAX_SITE_PREVIEWS),

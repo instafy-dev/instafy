@@ -23,6 +23,22 @@ describe("conversation surface ownership", () => {
     expect(openConversationFile(chat, { ...file, line: 9 }).files).toEqual([{ ...file, line: 9 }]);
   });
 
+  it("makes a new list of recent views with each choice, and keeps it when a view closes", () => {
+    const file = { id: "file:notes.md", path: "notes.md" };
+    const preview = { previewId: "11111111-1111-4111-8111-111111111111", title: "Docs" };
+    const onFile = openConversationFile(DEFAULT_CONVERSATION_SURFACES, file);
+    // The file is in front already, and somebody opens another line of it.
+    const again = openConversationFile(onFile, { ...file, line: 9 });
+    expect(again.recentViews).toEqual(onFile.recentViews);
+    expect(again.recentViews).not.toBe(onFile.recentViews);
+    const onSite = openConversationPreview(again, preview);
+    expect(openConversationPreview(onSite, preview).recentViews).not.toBe(onSite.recentViews);
+    const chat = selectConversationView(onSite, "chat");
+    expect(chat.recentViews).toEqual(["chat", `preview:${preview.previewId}`, file.id]);
+    expect(closeConversationFile(chat, file.id, false).recentViews).toBe(chat.recentViews);
+    expect(closeConversationPreview(onSite, `preview:${preview.previewId}`, false).recentViews).toBe(onSite.recentViews);
+  });
+
   it("keeps open-file order and selects an adjacent file when closing", () => {
     const files = ["a.md", "b.md", "c.md"].map(path => ({ id: `file:${path}`, path }));
     let state = files.reduce(openConversationFile, DEFAULT_CONVERSATION_SURFACES);

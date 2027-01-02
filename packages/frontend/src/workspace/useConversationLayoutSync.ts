@@ -179,7 +179,9 @@ export function useConversationLayoutSync(inputs: Inputs) {
           // Keep this device's divider. Record the applied state before the
           // owner renders so hydration (including filtered previews) never echoes.
           const prior = read();
-          const next = { ...restored, ratio: prior.ratio, split: restored.split && prior.split };
+          const next = { ...restored, ratio: prior.ratio, split: restored.split && prior.split,
+            // Resume views is a choice of the person (see ConversationSurfaces.recentViews).
+            ...(action === "resume" && { recentViews: [] }) };
           observed = stamp(toConversationLayoutWire(next));
           filtered = observed !== saved ? { revision, stamp: observed } : undefined;
           mark(false);
