@@ -10,7 +10,7 @@ export function sampleKeyboard() {
   const closing: number[] = [];
   let hidden = 0;
   let start = 0;
-  let wideKeyboard = false;
+  let wideShownAt = 0;
   let rapid = "";
   let wide = false;
   let returns = 0;
@@ -28,15 +28,18 @@ export function sampleKeyboard() {
     }
   });
   window.addEventListener("keyboardDidShow", () => {
-    if (start && innerWidth > portraitWidth) wideKeyboard = true;
+    if (start && innerWidth > portraitWidth) wideShownAt ||= performance.now();
   });
   window.addEventListener("keyboardDidHide", () => {
     if (closing.length) hidden = performance.now();
     else if (!start) start = performance.now();
     else if (!rapid && !returns) {
-      const ms = Math.round(performance.now() - start);
-      rapid = `${ms} ms at ${innerWidth}x${innerHeight}`;
-      if (!wideKeyboard || innerWidth <= portraitWidth || innerHeight !== portraitWidth || ms <= 0 || ms > 650) {
+      // UIKit can take longer to rotate on CI. Capacitor delays the resize
+      // by 200 ms after the keyboard animation, so time the reversal from there.
+      const now = performance.now();
+      const elapsed = now - wideShownAt;
+      rapid = `${Math.round(now - start)} ms at ${innerWidth}x${innerHeight}, ${Math.round(elapsed)} ms after show`;
+      if (!wideShownAt || elapsed > 200 || innerWidth <= portraitWidth || innerHeight !== portraitWidth) {
         failure ||= "missed rapid return " + rapid;
       }
     }
@@ -47,7 +50,7 @@ export function sampleKeyboard() {
     const dock = find("mobile-chat-dock")?.getBoundingClientRect().height ?? 0;
     if (innerWidth > portraitWidth) {
       wide = true;
-      if (wideKeyboard && !rapid && innerHeight < portraitWidth) failure ||= "landscape resized before rapid return";
+      if (wideShownAt && !rapid && innerHeight < portraitWidth) failure ||= "landscape resized before rapid return";
     }
     if ((send || wide || returns) && !closing.length) {
       if (dock > 0) failure ||= `navigation flashed (${dock}px, ${returns} completed turns)`;
