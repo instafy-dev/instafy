@@ -8,6 +8,7 @@ export function sampleKeyboard() {
   result.style.cssText = "position:fixed;left:8px;top:68px;pointer-events:none";
   document.body.append(result);
   const closing: number[] = [];
+  let lastFrame = 0;
   let hidden = 0;
   let start = 0;
   let wideShownAt = 0;
@@ -50,7 +51,9 @@ export function sampleKeyboard() {
     }
   });
 
-  function sample() {
+  function sample(now: number) {
+    const gap = Math.round(now - lastFrame);
+    lastFrame = now;
     const send = find("chat-send-button")?.getBoundingClientRect();
     const dock = find("mobile-chat-dock")?.getBoundingClientRect().height ?? 0;
     if (innerWidth > portraitWidth) {
@@ -58,7 +61,7 @@ export function sampleKeyboard() {
       if (wideShownAt && !timing && innerHeight < portraitWidth) resized = true;
     }
     if ((send || wide || returns) && !closing.length) {
-      if (dock > 0) failure ||= `navigation flashed (${dock}px, ${returns} completed turns)`;
+      if (dock > 0) failure ||= `navigation flashed (${dock}px, ${returns} completed turns, ${innerWidth}x${innerHeight}, ${gap} ms frame gap)`;
       // WebKit can report portrait innerWidth while laying out the wide panel.
       // Compare both rectangles in that layout. XCTest checks the screen after each turn.
       const panel = find("chat-panel-root")?.getBoundingClientRect();
