@@ -1692,8 +1692,8 @@ describe("PersonalBrowserSurface", () => {
     await render();
     const row = container.querySelector('[data-testid="browser-human-input-row"]');
     const guidance = row?.querySelector('[data-testid="browser-human-input-guidance"]');
-    expect(guidance?.textContent).toContain("Finish any sign-in or verification");
-    expect(guidance?.textContent).toContain("Octo will wait until you choose Let Octo continue");
+    expect(guidance?.textContent).toBe("Finish sign-in or verification first.");
+    expect(row?.previousElementSibling?.getAttribute("data-testid")).toBe("personal-browser-page-area");
     expect(guidance?.closest(".sr-only")).toBeNull();
     expect(row?.contains(button())).toBe(true);
     expect(container.querySelectorAll('[data-testid="browser-human-input-continue"]')).toHaveLength(1);

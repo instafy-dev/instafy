@@ -894,16 +894,6 @@ export function PersonalBrowserSurface({
         }
         testId="personal-browser-chrome"
       />
-      {showHandoff ? (
-        <BrowserHumanInputRow {...humanInputControls} waitingForInput={Boolean(pendingId)}
-          guidedSignIn={Boolean(guidedSignIn)}
-          extraAction={guidedSignIn && !humanInputState.error && (
-            <Button preset="inline" variant="ghost" onPress={() => {
-              setManualHandoff(pendingId);
-              if (humanInputState.busy === "continue") void model.setAgentControlEnabled(false);
-            }}>Stay in control</Button>
-          )} />
-      ) : null}
       {setup ? (
         <InlineNotice
           appearance="bar"
@@ -1010,6 +1000,16 @@ export function PersonalBrowserSurface({
         ) : null}
       </div>
       </div>
+      {!privateEntry && showHandoff ? (
+        <BrowserHumanInputRow {...humanInputControls} waitingForInput={Boolean(pendingId)}
+          guidedSignIn={Boolean(guidedSignIn)}
+          extraAction={guidedSignIn && !humanInputState.error && (
+            <Button preset="inline" variant="ghost" onPress={() => {
+              setManualHandoff(pendingId);
+              if (humanInputState.busy === "continue") void model.setAgentControlEnabled(false);
+            }}>Stay in control</Button>
+          )} />
+      ) : null}
     </div>
     </BrowserToolsOverlayContext.Provider>
   );

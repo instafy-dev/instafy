@@ -765,7 +765,7 @@ only in the visible browser, so the rules are the ones a person sees:
 
 **Take over** in the surface dialog pauses agent control for a manual step, even
 when the AI has not requested one. After control returns, **Let Octo continue**
-appears in the existing browser toolbar; no extra takeover header is added.
+appears at the bottom right, below the page.
 Whenever the agent holds control of the Personal Browser, with or without a
 turn of the conversation on screen working, a compact **Octo is reading** row
 under the toolbar lists the pages it is reading (host and title, as text) with
@@ -795,7 +795,7 @@ after saving a key while browser control remains paused.
 Opening a browser by itself creates no request to start a workspace.
 
 After a request for manual input, finish the whole step on the page, including
-any verification. The bar under the address field keeps **Let Octo continue**
+any verification. The footer keeps **Let Octo continue**
 visible through redirects while the request is valid. Use it when you're
 ready to resume. Studio keeps **Ask me each step** if you chose it, so
 Desktop can still ask before letting Octo read the signed-in site.

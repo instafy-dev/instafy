@@ -111,8 +111,8 @@ that chat's tabs (see One tab per chat). **Browser options** contains history
 navigation, reload, **Expand browser** and where the browser runs, so the toolbar
 stays on one row. AI
 takeover is in the same participant controls; clicking the shared page can still
-open the takeover confirmation. **Let Octo continue** sits in a row of its own
-under the toolbar, which nothing folds away (see Manual input handoff).
+open the takeover confirmation. **Let Octo continue** stays at the bottom right below the
+page, even when the toolbar folds away (see Manual input handoff).
 
 ### The agent's tabs
 
@@ -3229,7 +3229,7 @@ The cue is presentation only; it does not grant input or block local viewer pan
 and zoom. Human control still uses the existing request/grant/release actions.
 For AI control, clicking the page or toolbar control icon opens a **Take over** dialog.
 Canceling leaves control unchanged; confirming starts the existing handoff.
-**Let Octo continue** then appears in a row under the toolbar.
+**Let Octo continue** then appears in the footer below the page.
 Agent-requested handoff uses `request_human_input` with one to eight indices from a fresh snapshot: a
 step only the person may do (a sign-in or one-time code, the final button that
 pays or books, a cookie choice, a part of a page Octo can't reach),
@@ -3289,11 +3289,9 @@ lists the paused tab (for example it stopped, and its tabs went with it, or
 the person closed that tab), the empty stage says "The page Octo paused on is
 no longer open in Instafy's browser. Send your request again to start over."
 in place of "No page open". While it waits on
-the person's fields, a row of its own under the
-toolbar, at every width (a narrow toolbar folds its controls into a menu), says:
-"This space's browser keeps you signed in for its chats until you clear it.",
-or "…for its chats and members…" when other people can open the space (see
-Sign-ins on a browser host), beside **Let Octo continue**. The row shows from
+the person's fields, the footer reminds them that chats in this space can
+use the sign-in until it is cleared. In a team space this also names members
+(see Sign-ins on a browser host). The row shows from
 the pause on: the turn that paused writes its reply after it and holds the
 browser until it ends, so **Let Octo continue** can be pressed once Octo lets
 go, and the composer's Stop stays until then, in the Browser view as in every

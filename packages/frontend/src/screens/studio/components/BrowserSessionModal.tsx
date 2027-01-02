@@ -3615,7 +3615,7 @@ export function BrowserSessionModal({
   const pauseTurnEnding = effectiveAgentControlOwner !== null && pauseRequest !== null && !anotherChatTurn &&
     (controlOwner.kind !== "agent" || controlOwner.runId === pauseRequest.runId);
   // While a pause or take-over waits and Octo has let go, Let Octo continue
-  // sits in a row under the toolbar, which a narrow view folds into a menu.
+  // stays below the page, even when the toolbar folds into a menu.
   // A pause's row shows from the pause, while its turn ends.
   const humanInputRowShown = !shouldCollapseDocked && Boolean(humanInputIdentityKey) &&
     browserHumanInputState.active && (effectiveAgentControlOwner === null || pauseTurnEnding);
@@ -3741,10 +3741,6 @@ export function BrowserSessionModal({
           error={humanInputIdentityKey ? null : browserHumanInputState.error}
           onTakeOver={() => void browserHumanInputState.takeOver()}
         />
-      ) : null}
-      {humanInputRowShown && (browserHumanInputState.request || humanInputCanContinue) ? (
-        <BrowserHumanInputRow {...browserHumanInputOptions} state={browserHumanInputState}
-          waitingForInput={pauseAsked} turnEnding={pauseTurnEnding} spaceHasTeammates={spaceHasTeammates} />
       ) : null}
       <div
         key="shared-browser-viewport"
@@ -3967,6 +3963,10 @@ export function BrowserSessionModal({
           ) : null}
         </div>
       </div>
+      {humanInputRowShown && (browserHumanInputState.request || humanInputCanContinue) ? (
+        <BrowserHumanInputRow {...browserHumanInputOptions} state={browserHumanInputState}
+          waitingForInput={pauseAsked} turnEnding={pauseTurnEnding} spaceHasTeammates={spaceHasTeammates} />
+      ) : null}
     </div>
   );
 

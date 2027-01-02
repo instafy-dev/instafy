@@ -132,7 +132,7 @@ describe("BrowserHumanInputControls", () => {
     expect(container.textContent).toContain("Waiting for agent control");
     expect(container.querySelector('[data-testid="browser-human-input-continue"]')).toBeNull();
     props.humanControlConfirmed = true; await render();
-    expect(container.textContent).toContain("You control");
+    expect(container.textContent).toContain("Finish your changes on the page");
     expect(props.onContinue).not.toHaveBeenCalled();
     await click("browser-human-input-continue");
     expect(props.onContinue).toHaveBeenCalledExactlyOnceWith(BROWSER_HUMAN_INPUT_CONTINUE_PROMPT);
@@ -221,7 +221,7 @@ describe("BrowserHumanInputControls", () => {
     props.canTakeOver = false; props.humanControlConfirmed = true; await render();
     const button = container.querySelector<HTMLButtonElement>('[data-testid="browser-human-input-continue"]')!;
     expect(button.disabled).toBe(false);
-    expect(button.title).toContain("Fill the highlighted field on the page");
+    expect(button.title).toContain("Fill the highlighted field");
   });
 
   it("offers Let Octo continue again after a take-over that follows a stopped pause", async () => {
@@ -237,7 +237,7 @@ describe("BrowserHumanInputControls", () => {
     await render();
     const button = container.querySelector<HTMLButtonElement>('[data-testid="browser-human-input-continue"]')!;
     expect(button.disabled).toBe(false);
-    expect(button.title).toBe("You control the browser. Finish your changes on the page, then let Octo continue.");
+    expect(button.title).toBe("Finish your changes on the page.");
   });
 
   it("clears user-initiated continuation when page/identity changes", async () => {
@@ -294,9 +294,8 @@ describe("BrowserHumanInputControls", () => {
     props.request = { version: 1, handoffId: "notice", origin: "https://example.test", createdAtMs: Date.now(), expiresAtMs: Date.now() + 600_000, kind: "cookies", fields: [{ label: "Highlighted button 1" }, { label: "Highlighted button 2" }] };
     props.humanControlConfirmed = true;
     await render();
-    expect(container.textContent).toContain("Answer the highlighted cookie notice, then let Octo continue.");
+    expect(container.textContent).toContain("Choose your cookie settings.");
     expect(container.textContent).not.toContain("highlighted field");
-    expect(container.textContent).not.toContain("Keep passwords and codes out of chat");
     await click("browser-human-input-continue");
     expect(props.onContinue).toHaveBeenCalledExactlyOnceWith(BROWSER_HUMAN_INPUT_CONTINUE_PROMPT);
   });
@@ -305,9 +304,8 @@ describe("BrowserHumanInputControls", () => {
     props.request = { version: 1, handoffId: "step", origin: "https://example.test", createdAtMs: Date.now(), expiresAtMs: Date.now() + 600_000, fields: [{ label: "Highlighted button 1" }] };
     props.humanControlConfirmed = true;
     await render();
-    expect(container.textContent).toContain("Press the highlighted button on the page when you're ready, then let Octo continue.");
+    expect(container.textContent).toContain("Press the highlighted button when ready.");
     expect(container.textContent).not.toContain("highlighted field");
-    expect(container.textContent).not.toContain("Keep passwords and codes out of chat");
     await click("browser-human-input-continue");
     expect(props.onContinue).toHaveBeenCalledExactlyOnceWith(BROWSER_HUMAN_INPUT_CONTINUE_PROMPT);
   });
@@ -315,10 +313,10 @@ describe("BrowserHumanInputControls", () => {
   it("words a pause by what it highlights: fields are filled, buttons pressed", () => {
     const field = (n: number) => ({ label: `Highlighted field ${n}` });
     const button = (n: number) => ({ label: `Highlighted button ${n}` });
-    expect(humanInputGuidance([field(1)])).toBe("Fill the highlighted field on the page, then let Octo continue. Keep passwords and codes out of chat.");
-    expect(humanInputGuidance([field(1), field(2)])).toBe("Fill the 2 highlighted fields on the page, then let Octo continue. Keep passwords and codes out of chat.");
-    expect(humanInputGuidance([button(1)])).toBe("Press the highlighted button on the page when you're ready, then let Octo continue.");
-    expect(humanInputGuidance([field(1), field(2), button(1)])).toBe("Fill the 2 highlighted fields and press the highlighted button on the page when you're ready, then let Octo continue. Keep passwords and codes out of chat.");
+    expect(humanInputGuidance([field(1)])).toBe("Fill the highlighted field.");
+    expect(humanInputGuidance([field(1), field(2)])).toBe("Fill the 2 highlighted fields.");
+    expect(humanInputGuidance([button(1)])).toBe("Press the highlighted button when ready.");
+    expect(humanInputGuidance([field(1), field(2), button(1)])).toBe("Fill the 2 highlighted fields. Press the highlighted button when ready.");
   });
 
   it("keeps generic Done after manual navigation removes origin-bound guidance", async () => {
