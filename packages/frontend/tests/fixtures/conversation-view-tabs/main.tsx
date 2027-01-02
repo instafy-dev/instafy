@@ -72,12 +72,13 @@ function ReturningChat({ controller }: { controller: ChatRunStopController }) {
 // The browser fixture controls its own viewport and animation clock.
 function SimulatorChat() {
   const controller = useChatRunStop({ conversationId: null, targets: [], canStop: false, viewerUserId: null });
-  const { viewportHeightPx, rotating, rotationStartPx, keyboardMotion, keyboardOpen } = useStudioViewportState({ trackKeyboard: true });
+  const { viewportHeightPx, rotating, rotationStartPx, dismissStartPx, keyboardMotion, keyboardOpen } = useStudioViewportState({ trackKeyboard: true });
   useEffect(sampleKeyboard, []);
   return <main className="studio-context-layout overflow-hidden" data-native-ios
     data-keyboard-open={keyboardOpen || undefined} data-keyboard-moving={keyboardMotion}
     data-rotating={rotationStartPx ? (rotating ? "keyboard" : "return") : rotating}
     style={{ ...buildStudioViewportStyle(viewportHeightPx, keyboardOpen),
+      ...(dismissStartPx && { "--studio-dismiss-start": `${dismissStartPx}px` }),
       ...(rotationStartPx && { "--studio-rotation-start": `${rotationStartPx}px` }),
       paddingInline: "var(--instafy-safe-area-inset-left) var(--instafy-safe-area-inset-right)" }}>
     <ReturningChat controller={controller} />

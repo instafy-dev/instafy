@@ -30,6 +30,10 @@
   }
 }
 
+@keyframes studio-keyboard-dismiss {
+  from { height: var(--studio-dismiss-start, var(--studio-vh, 100dvh)); min-height: var(--studio-dismiss-start, var(--studio-vh, 100dvh)); }
+}
+
 @keyframes studio-restore-dock {
   from { height: 0; }
   to { height: 3rem; }
@@ -53,6 +57,12 @@
     /* Give UIKit time to expand the web view past the old keyboard edge. */
     &[data-keyboard-moving="closing"] {
       --keyboard-timing: 260ms cubic-bezier(.44, .07, .45, 1);
+      /* WebKit can already have grown the viewport before restoring the dock.
+         Start both from the last open layout on the same frame. */
+      &:not([data-keyboard-open]) {
+        transition: none;
+        animation: studio-keyboard-dismiss var(--keyboard-timing);
+      }
       /* The home inset and dock can return a few frames late. Finish
          both before the viewport stops to avoid pulling the draft back up. */
       & [data-testid="chat-panel-root"] {
