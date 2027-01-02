@@ -13,11 +13,8 @@ const BROWSER_A = "55555555-5555-4555-8555-555555555555";
  * chat, dock, navigation drawer (at the side, or at the bottom as the
  * composer opens it) with the spaces directory, overview policy, Router,
  * persistent history owner and viewport hook. The drawer's destination rows,
- * the overview rows and the button that opens the bottom drawer are inert
- * typed navigation entries standing in for the sidebar, the overview pages
- * and the composer, and the switcher lists inert chats. The retained input is
- * deliberately synthetic, not a claim about the full Studio composer or a
- * physical platform keyboard. */
+ * the overview rows and the switcher list use inert data. The composer dock
+ * opens the bottom drawer. The retained input and keyboard are synthetic. */
 async function mountNavigation(page: Page, width: number, height: number, bottom: number) {
   const deps = await resolveViteReactDependencies(page);
   const source = await (await page.request.get("/src/router.tsx")).text();
@@ -44,6 +41,7 @@ async function mountNavigation(page: Page, width: number, height: number, bottom
     import {useStudioNavigation} from '/src/navigation/useStudioNavigation.ts';
     import {useStudioViewportState} from '/src/screens/useStudioViewportState.ts';
     import {resolveMobileOverviewSection,useStudioNavigationPosture} from '/src/screens/studio/useStudioNavigationPosture.ts';
+    import {MobileChatDock} from '/src/screens/studio/components/MobileChatDock.tsx';
     import {MobileBottomDock} from '/src/screens/studio/components/MobileBottomDock.tsx';
     import {MobileStudioNavigationHeader} from '/src/screens/studio/components/MobileStudioNavigationHeader.tsx';
     import {StudioMobileSidebarOverlay} from '/src/screens/studio/components/StudioMobileSidebarOverlay.tsx';
@@ -95,7 +93,7 @@ async function mountNavigation(page: Page, width: number, height: number, bottom
             overview==='chat'?chats.map(c=>h('button',{key:c.id,onClick:()=>openChat(c.id)},'Open inert '+c.title)):null,
             overview==='projects'?projects.map(p=>h('button',{key:p.id,onClick:()=>go({kind:'conversation',projectId:p.id})},'Open inert '+p.name)):null,
             h('button',{onClick:()=>setLongList(true)},'Load inert long chat list'),
-            h('button',{onClick:()=>{setBottom(true);setDrawer('sidebar');}},'Open inert chat navigation'),
+            inChat?h(MobileChatDock,{hasUnreadChats:false,onOpenHome:()=>{},onOpenChatNavigation:()=>{setBottom(true);setDrawer('sidebar');}}):null,
             h('button',{onClick:()=>go({kind:'conversation',projectId:project,conversationId:'B',conversationControllerId:'${CHAT_B}',jobId:'${JOB_B}'})},'Open inert Chat B job')),
           h('label',{style:{display:'block',padding:12}},'Synthetic retained draft',
             h('input',{'aria-label':'Synthetic retained draft',value:draft,onChange:e=>setDraft(e.target.value),style:{display:'block',width:'100%',minHeight:48,border:'1px solid #64748b'}})),
@@ -340,7 +338,7 @@ for (const layout of [
     await expect(draft).toHaveValue("Unsaved inert fixture draft");
     // The drawer the composer opens at the bottom: its handle closes it from
     // the sidebar, and in the spaces directory a footer Close in reach does.
-    await page.getByRole("button", { name: "Open inert chat navigation", exact: true }).tap();
+    await page.getByTestId("chat-composer-navigation-button").tap();
     await expect(drawer).toBeVisible();
     await expect(page.getByTestId("mobile-sidebar-surface")).toHaveAttribute("data-presentation", "bottom");
     await expect(drawer.getByTestId("mobile-navigation-sheet-handle")).toHaveAccessibleName("Close navigation");
@@ -369,6 +367,20 @@ for (const layout of [
     expectInViewport(drawerCloseBox);
     await drawerClose.tap();
     await expect(drawer).toHaveCount(0); expect(page.url()).toBe(beforeDismiss);
+    // WebKit can leave React Aria's emulated mouse hover on a closed touch trigger.
+    for (const id of ["mobile-header-picker", "chat-composer-navigation-button", "mobile-chat-dock-space"]) {
+      const [idle, hovered] = await page.getByTestId(id).evaluate(button => {
+        button.style.transition = "none";
+        const colors = () => [getComputedStyle(button).color, getComputedStyle(button).backgroundColor];
+        const before = colors();
+        button.setAttribute("data-hovered", "true");
+        const after = colors();
+        button.removeAttribute("data-hovered");
+        button.style.removeProperty("transition");
+        return [before, after];
+      });
+      expect(hovered, id).toEqual(idle);
+    }
     await expect(draft).toHaveValue("Unsaved inert fixture draft");
     // A long list gets the switcher's filter; a filtered row stays in view and
     // takes a normal tap.
