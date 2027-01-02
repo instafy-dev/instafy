@@ -108,6 +108,20 @@ describe("Studio recent chats", () => {
     expect(rows()[1].textContent).not.toContain("·");
   });
 
+  it("shows a background tab's unread reply before Recent refreshes and clears it on selection", async () => {
+    fixture.chats = [here, { ...other, unread: false }, { ...here, projectId: "another", at: 0 }];
+    activeSpace = {
+      conversations: [],
+      tabs: [{ id: "open", projectId: "project", controllerId: "chat", conversationId: "local", orgKey: "org",
+        title: here.title, spaceName: here.projectName, preview: false, badge: "1" }],
+    };
+    await render(false, false, false, 1, "other");
+    expect(rows().map(row => row.dataset.unread)).toEqual(["true", "false", "false"]);
+    expect(rows()[0].getAttribute("aria-label")).toBe("Next steps, Studio, Unread");
+    await render();
+    expect(rows()[0].dataset.unread).toBe("false");
+  });
+
   it("hides stale unread state only for the visible desktop chat", async () => {
     fixture.chats = [{ ...here, unread: true }, other, { ...here, projectId: "another", unread: true }];
     await render();
