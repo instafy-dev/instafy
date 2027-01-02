@@ -20,7 +20,6 @@ const OVERSCAN_PX = 1_000;
 // Keep a small, bounded history for reversing a swipe. Replacing a message
 // body also tears down its controls, Markdown and read observer.
 const RECENT_ROW_LIMIT = 12;
-const MIN_DEFERRED_TRANSCRIPT_ROWS = 100;
 type Measurement = { width: number; height: number; viewportWidth: number; layoutKey: string };
 // Geometry only. Immutable message keys disappear with their history-cache data;
 // this must never become a strong map retaining another copy of chat history.
@@ -42,6 +41,17 @@ type RowObserver = {
 function createRowObserver(enabled: boolean): RowObserver {
   const rows = new Map<Element, { update: (visible: boolean) => void; measure: MeasureBody; enteredAt?: number }>();
   const recent = new Set<Element>();
+  const android = enabled && Capacitor.getPlatform() === "android";
+  const recentLimit = android ? RECENT_ROW_LIMIT * 2 : RECENT_ROW_LIMIT;
+  let trimTimer: ReturnType<typeof setTimeout> | null = null;
+  const trimRecent = (limit: number) => {
+    while (recent.size > limit) {
+      const oldest = recent.values().next().value!;
+      recent.delete(oldest);
+      // An offscreen action/menu trigger must keep keyboard focus.
+      if (!oldest.contains(document.activeElement)) rows.get(oldest)?.update(false);
+    }
+  };
   const pending = new Map<Element, "mount" | "resize">();
   let intersection: IntersectionObserver | null = null;
   let scroller: HTMLElement | null = null;
@@ -63,7 +73,10 @@ function createRowObserver(enabled: boolean): RowObserver {
         const node = ordered[i];
         const rect = i === start.index ? start.rect : node.getBoundingClientRect();
         if (rect.top >= viewport.bottom) break;
-        if (node.hasAttribute("data-chat-row-deferred")) rows.get(node)?.update(true);
+        // The timer may still be pending, or React may have queued the
+        // trim without updating the DOM yet. Protect both jump orders.
+        if (android) recent.delete(node);
+        if (android || node.hasAttribute("data-chat-row-deferred")) rows.get(node)?.update(true);
       }
     });
     // After narrowing the column, a jump to the end can reveal taller rows.
@@ -134,10 +147,16 @@ function createRowObserver(enabled: boolean): RowObserver {
             }
             recent.add(node);
             if (recent.size <= RECENT_ROW_LIMIT) continue;
-            const oldest = recent.values().next().value!;
-            recent.delete(oldest);
-            // An offscreen action/menu trigger must keep keyboard focus.
-            if (!oldest.contains(document.activeElement)) rows.get(oldest)?.update(false);
+            trimRecent(recentLimit);
+            // A quick reversal on Android otherwise rebuilds rich bodies mid-swipe.
+            // Keep the extra rows only while crossing the overscan boundary.
+            if (recent.size > RECENT_ROW_LIMIT) {
+              if (trimTimer !== null) clearTimeout(trimTimer);
+              trimTimer = setTimeout(() => {
+                trimTimer = null;
+                trimRecent(RECENT_ROW_LIMIT);
+              }, 750);
+            }
           }
         }, { root, rootMargin: `${OVERSCAN_PX}px 0px` });
       }
@@ -192,6 +211,8 @@ function createRowObserver(enabled: boolean): RowObserver {
       resize = null;
       rows.clear();
       recent.clear();
+      if (trimTimer !== null) clearTimeout(trimTimer);
+      trimTimer = null;
       pending.clear();
       if (measurementFrame !== null) cancelAnimationFrame(measurementFrame);
       measurementFrame = null;
@@ -208,10 +229,12 @@ export function DeferredChatRows({ children, messageCount }: {
   messageCount: number;
 }) {
   const [readAll, setReadAll] = useState(false);
+  // A single page of rich messages can already fill many Android screens.
+  const eagerLimit = Capacitor.getPlatform() === "android" ? 40 : 100;
   // Browser Find must remain able to discover a deferred message. Browsers
   // without beforematch keep the full renderer. See hidden-until-found:
   // https://developer.chrome.com/docs/css-ui/hidden-until-found
-  const enabled = !readAll && messageCount > MIN_DEFERRED_TRANSCRIPT_ROWS &&
+  const enabled = !readAll && messageCount > eagerLimit &&
     typeof IntersectionObserver !== "undefined" &&
     typeof document !== "undefined" && "onbeforematch" in document.documentElement;
   const observer = useMemo(() => createRowObserver(enabled), [enabled]);

@@ -279,6 +279,39 @@ describe("DeferredChatMessageRow", () => {
     expect(shells[15].dataset.chatRowDeferred).toBe("true");
   });
 
+  it.each(["before", "after"])("keeps the Android jump target when trimming %s the jump", async (order) => {
+    const { Capacitor } = await import("@capacitor/core");
+    vi.spyOn(Capacitor, "getPlatform").mockReturnValue("android");
+    messages = Array.from({ length: 26 }, (_, index) => ({ ...messages[0], id: `row-${index}` }));
+    await render({ messageCount: 50 });
+    await intersection(false);
+    const shells = rows();
+    const scroller = container.querySelector<HTMLElement>('[data-testid="chat-message-scroll"]')!;
+    for (const node of shells) {
+      await intersection(true, [node]);
+      scroller.scrollTop += 120;
+      scroller.dispatchEvent(new Event("scroll"));
+      await intersection(false, [node]);
+      await act(async () => { vi.advanceTimersByTime(100); });
+    }
+    expect(container.querySelectorAll("[data-body]")).toHaveLength(24);
+    const returning = shells[2].querySelector("button");
+    expect(returning).not.toBeNull();
+    // Jump back just as the timer expires, before IntersectionObserver runs.
+    for (const row of shells.slice(0, 2)) row.getBoundingClientRect = () => rect(rowWidth, rowHeight, -500);
+    shells[2].getBoundingClientRect = () => rect(rowWidth, rowHeight, 240);
+    shells[3].querySelector("button")!.focus();
+    await act(async () => {
+      if (order === "before") vi.advanceTimersByTime(1_000);
+      scroller.scrollTop = 0;
+      scroller.dispatchEvent(new Event("scroll"));
+      if (order === "after") vi.advanceTimersByTime(1_000);
+    });
+    expect(shells[2].querySelector("button")).toBe(returning);
+    expect(shells[3].contains(document.activeElement)).toBe(true);
+    expect(container.querySelectorAll("[data-body]")).toHaveLength(14);
+  });
+
   it("uses measurements on warm remount at the same layout width", async () => {
     await render();
     await act(async () => root.render(null));
@@ -527,6 +560,22 @@ describe("DeferredChatMessageRow", () => {
     await intersection(false);
     expect(container.querySelectorAll("[data-body]")).toHaveLength(3);
     expect(container.textContent).not.toContain("Read all loaded messages");
+  });
+
+  it("can defer offscreen rows on the first Android page and restore them for Find", async () => {
+    const { Capacitor } = await import("@capacitor/core");
+    vi.spyOn(Capacitor, "getPlatform").mockReturnValue("android");
+    await render({ messageCount: 40 });
+    await intersection(false);
+    expect(container.querySelectorAll("[data-body]")).toHaveLength(3);
+    await render({ messageCount: 50 });
+    await intersection(false, [rows()[0]]);
+    expect(rows()[0].dataset.chatRowDeferred).toBe("true");
+    expect(container.querySelectorAll("[data-body]")).toHaveLength(2);
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true }));
+    });
+    expect(container.querySelectorAll("[data-body]")).toHaveLength(3);
   });
 
   it("keeps eager rendering when intersection observation is unavailable", async () => {
