@@ -163,6 +163,7 @@ type Options = {
   open: boolean;
   busy: boolean;
   personalAvailable: boolean;
+  browserPrivacy?: BrowserRequestHost["browserPrivacy"];
   /** False when the person's turns use Instafy AI, which dispatch refuses on this device. */
   personalTurnsAllowed?: boolean;
   macComputerUse?: BrowserRequestHost["macComputerUse"];
@@ -273,6 +274,7 @@ function hostOf(options: Options): BrowserRequestHost {
   return {
     transport: options.transport,
     personalAvailable: options.personalAvailable,
+    browserPrivacy: options.browserPrivacy,
     sharedUnavailable: options.sharedUnavailable,
     personalTurnsAllowed: options.personalTurnsAllowed,
     macComputerUse: options.macComputerUse,
@@ -686,6 +688,9 @@ export function useChatBrowserRequest(options: Options) {
             throw new Error(BROWSER_AUTO_START_COPY.inUse);
           }
           const sending = latest.current;
+          // The audience or tab sharing may have changed while the browser was opening.
+          const reason = browserRequestUnavailableReason(request, { ...hostOf(sending), transport });
+          if (reason) throw new Error(reason);
           const destinations = browserRequestDestinations(request.task);
           // A message Octo sent straight to the browser goes on from the
           // person's own browser turn right before it, in that turn's tab.
@@ -1076,6 +1081,7 @@ export function useChatBrowserRequest(options: Options) {
     autoRevision,
     newestCardIndex,
     options.macComputerUse,
+    options.browserPrivacy,
     options.busy,
     options.canWrite,
     options.identity,

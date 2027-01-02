@@ -117,8 +117,6 @@ export function useSiteHost({ frame, viewerUrl, frameKey, projectId, previewId, 
   const sendLayout = useCallback(() => {
     postToFrame(buildHostLayoutMessage(theme, askCaps));
   }, [askCaps, postToFrame, theme]);
-  useEffect(() => { sendLayout(); }, [sendLayout]);
-
   const heardFromSite = useRef(false);
   /** Loads of the frame since it was loaded fresh (frameKey or capability changed). */
   const loadsSinceFresh = useRef(0);
@@ -250,8 +248,14 @@ export function useSiteHost({ frame, viewerUrl, frameKey, projectId, previewId, 
   // A new document in the frame (Reload, a new capability) did not ask: its watches end, and what it held is gone.
   useEffect(() => {
     loadsSinceFresh.current = 0;
+    heardFromSite.current = false;
     return () => { broker.current?.stopAll(); broker.current?.forgetPositions(); setSupports([]); setActivities([]); setDrawsLater(false); setDrawn(false); setPageTitle(null); setAnswerDue(false); };
   }, [frameKey, viewerUrl]);
+  // The initial blank frame still has Studio's origin. Send changes only after
+  // the viewer has loaded or sent its first message from the expected origin.
+  useEffect(() => {
+    if (loadsSinceFresh.current || heardFromSite.current) sendLayout();
+  }, [sendLayout]);
   const locationStatus = useLocationSiteStatus(siteKey);
 
   const selfId = useFollowAccount();

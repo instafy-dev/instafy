@@ -338,7 +338,7 @@ describe("ConnectSheet", () => {
           rows: PRODUCT_CONNECTORS.filter((entry) => entry.category === id).map((entry) => `connect-row-${entry.id}`),
         })).filter(({ rows }) => rows.length > 0),
       );
-      expect(document.body.textContent).not.toContain("Email and calendar");
+      expect(document.body.textContent).not.toContain("Files");
       expect(query('[data-testid="connect-row-other"]')).toBeNull();
 
       // Rows: mark plus name, then the meta. A soon row is disabled (the
@@ -767,6 +767,14 @@ describe("ConnectSheet", () => {
   });
 
   describe("confirm stage", () => {
+    it("shows a browser guide without offering a secret or claiming an account is unnecessary", async () => {
+      await render({ initial: "browse", spies: spies() });
+      await act(async () => query<HTMLButtonElement>('[data-testid="connect-row-gmail"]')!.click());
+      expect(query('[data-testid="connect-confirm-needs-line"]')?.textContent).toContain("This device");
+      expect(query('[data-testid="connect-confirm-access-line"]')?.textContent).toContain("mark an unread thread as read");
+      expect(query('[data-testid="connect-confirm-details"]')?.textContent).not.toContain("Settings it can use");
+    });
+
     it("explains that the 3D skill needs no credentials and changes nothing outside", async () => {
       const ar = SKILL_CONNECTORS.find((entry) => entry.id === "instafy-ar")!;
       const s = spies();

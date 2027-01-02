@@ -275,6 +275,12 @@ Recognized high-impact actions still ask and secret entry remains manual; a
 website can attach unexpected side effects to an otherwise ordinary control.
 See each mode's policy for scope and revocation.
 
+When Octo needs help, a short instruction appears below the page. Complete any
+sign-in and verification on the site, then choose **Let Octo continue** at the
+bottom right. After a redirect the footer stops referring to the previous
+page’s highlighted fields. A guided setup may explicitly offer to resume once
+after verified sign-in. Choose **Stay in control** to keep that step manual.
+
 **Take over → fill highlighted fields → Let Octo continue** is a sequential handoff.
 The browser must confirm that agent operations have stopped before manual input
 is enabled. **Let Octo continue** sends a fixed message without entered values and

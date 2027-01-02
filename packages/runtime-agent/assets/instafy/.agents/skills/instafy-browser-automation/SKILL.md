@@ -31,9 +31,9 @@ opens the chat's browser by itself where it can and continues the task there; ot
 the card stays a button. Its site and action prompts still apply, and a browser the
 person paused stays paused until they resume it.
 
-Use `auto` unless the person explicitly tells this device apart from the remote
-Workspace: Studio knows which browsers and saved sessions exist. An unavailable chosen
-browser is a blocker, not permission to change profiles.
+Use `auto` unless the person specifies a browser or a skill needs this device.
+For device-only tasks request `device` in private chat. Stop if the tab is shared,
+the profile differs or the chosen browser is unavailable. Never switch profiles.
 
 For a continuation, recover the task from the chat: the site or entry route, what was
 done, what remains and the intended account; inspect the live page before repeating

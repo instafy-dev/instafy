@@ -5536,10 +5536,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   }, [activeProjectId, composerAgents, continuousScope, credentialsReady, defaultAiCredential?.id,
     outOfCredits, targetsRunOnTurnEngines]);
 
+  const browserPrivacy = !isPrivateChat || !conversationHumanPeerContext.resolved || conversationHumanPeerContext.hasHumanPeer
+    ? "group" : personalBrowser.status?.sharing ? "sharing" : "private";
   const { submissionPending, followUpJobId, pendingUserMessage, sendingMessage, sendingIntent, submitMessage } = useChatSubmitFlow({
     routeManualMessage,
     composerArtifact,
     composerAwareness,
+    browserPrivacy,
     composerBrowserTransport: composerArtifact?.kind === "browser" ? browserTransport : null,
     reviewDraft: activeConversation?.reviewDraft,
     reviewerHandle: reviewTarget?.handle !== handoff?.handle ? reviewTarget?.handle : undefined,
@@ -5901,6 +5904,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     open: browserSessionOpen,
     busy: isAssistantTyping,
     personalAvailable: personalBrowser.available,
+    browserPrivacy,
     personalTurnsAllowed,
     macComputerUse: personalBrowser.status?.macComputerUse,
     personalReady: personalBrowser.status?.state === "ready",
@@ -6058,6 +6062,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     cancelPendingGuide,
     transport: browserTransport,
     personalAvailable: personalBrowser.available,
+    browserPrivacy,
     sharedUnavailable: sharedBrowserCapabilitiesUnsupported,
     personalTurnsAllowed,
     macComputerUse: personalBrowser.status?.macComputerUse,
@@ -6077,6 +6082,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     personalBrowser.available,
     personalTurnsAllowed,
     personalBrowser.status?.macComputerUse,
+    browserPrivacy,
     sharedBrowserCapabilitiesUnsupported,
   ]);
   // The person closed, paused or stopped the browser here: Octo does not open

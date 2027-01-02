@@ -574,18 +574,18 @@ describe("Shared Browser view while Octo drives", () => {
     mocks.actions = [signInPause(1, RUN)];
     await act(async () => root.render(<Host agentHolds={false} compact pausedRunId={RUN} />));
     await advance(100);
-    expect(note()?.textContent).toBe("This space's browser keeps you signed in for its chats until you clear it.");
+    expect(note()?.textContent).toBe("Chats here share this sign-in until cleared.");
     expect(note()?.getAttribute("role")).toBe("status");
     // Not inside the folded menu: no menu is open.
     expect(document.querySelector('[aria-label="Browser participants and control"]')).toBeNull();
     // In a team space it names the members.
     await act(async () => root.render(<Host agentHolds={false} compact pausedRunId={RUN} teammates />));
     await advance(100);
-    expect(note()?.textContent).toBe("This space's browser keeps you signed in for its chats and members until you clear it.");
+    expect(note()?.textContent).toBe("Members and chats share this sign-in until cleared.");
     // Wide too.
     await act(async () => root.render(<Host agentHolds={false} pausedRunId={RUN} />));
     await advance(100);
-    expect(note()?.textContent).toBe("This space's browser keeps you signed in for its chats until you clear it.");
+    expect(note()?.textContent).toBe("Chats here share this sign-in until cleared.");
     // Another person's pause, or none, says nothing.
     mocks.actions = [];
     await act(async () => root.render(<Host agentHolds={false} pausedRunId={RUN} />));
@@ -596,7 +596,7 @@ describe("Shared Browser view while Octo drives", () => {
     mocks.actions = [buttonPause(1, RUN)];
     await act(async () => root.render(<Host agentHolds={false} compact pausedRunId={RUN} />));
     await advance(100);
-    expect(note()?.textContent).toBe("This space's browser keeps you signed in for its chats until you clear it.");
+    expect(note()?.textContent).toBe("Chats here share this sign-in until cleared.");
     mocks.actions = [];
     await act(async () => root.render(<Host agentHolds={false} pausedRunId={RUN} />));
     await advance(100);
@@ -627,11 +627,11 @@ describe("Shared Browser view while Octo drives", () => {
     for (const compact of [true, false]) {
       await act(async () => root.render(<Host agentHolds={false} compact={compact} pausedRunId={PAUSE_RUN} earlierRunIds={[CARD_RUN]} onContinue={onContinue} />));
       await advance(1_000);
-      // One button, in the row under the toolbar: not in the folded menu
+      // One button, in the footer: not in the folded menu
       // (no menu is open), and not twice in a wide toolbar.
       expect(continueButtons()).toHaveLength(1);
       expect(pauseRow()?.contains(continueButtons()[0]!)).toBe(true);
-      expect(pauseRow()?.textContent).toContain("This space's browser keeps you signed in for its chats until you clear it.");
+      expect(pauseRow()?.textContent).toContain("Chats here share this sign-in until cleared.");
       expect(document.querySelector('[aria-label="Browser participants and control"]')).toBeNull();
     }
     await act(async () => continueButtons()[0]!.click());
@@ -788,10 +788,14 @@ describe("Shared Browser view while Octo drives", () => {
       await act(async () => root.render(<Host agentHolds={false} viewOnly compact={compact} pausedRunId={PAUSE_RUN} earlierRunIds={[CARD_RUN]} onContinue={onContinue} />));
       await advance(1_000);
       // The sign-in note stays; the teammate, who holds the browser, lets Octo continue.
-      expect(pauseRow()?.textContent).toBe("This space's browser keeps you signed in for its chats until you clear it.");
+      expect(pauseRow()?.textContent).toBe("Chats here share this sign-in until cleared.");
       expect(continueButtons()).toHaveLength(0);
       expect(saysOctoIsStopping()).toBe(false);
     }
+    mocks.actions = [cookieNoticePause(1, PAUSE_RUN)];
+    await act(async () => root.render(<Host agentHolds={false} viewOnly compact pausedRunId={PAUSE_RUN} />));
+    await advance(100);
+    expect(pauseRow()).toBeNull();
     expect(server.sent).not.toContain("takeControl");
     expect(onContinue).not.toHaveBeenCalled();
   });
@@ -811,7 +815,7 @@ describe("Shared Browser view while Octo drives", () => {
     server.owner = { kind: "human", participantId: "teammate" };
     await act(async () => { for (const socket of server.sockets) socket.pushState(); });
     await advance(CONTROL_ACTION_ANSWER_MS + 100);
-    expect(pauseRow()?.textContent).toBe("This space's browser keeps you signed in for its chats until you clear it.");
+    expect(pauseRow()?.textContent).toBe("Chats here share this sign-in until cleared.");
     expect(pauseRow()?.querySelector('[role="alert"]')).toBeNull();
     expect(continueButtons()).toHaveLength(0);
     expect(saysOctoIsStopping()).toBe(false);
@@ -867,13 +871,13 @@ describe("Shared Browser view while Octo drives", () => {
     mocks.actions = pauseAfterCard();
     await act(async () => root.render(<Host agentHolds holdingRunId={PAUSE_RUN} {...props} />));
     await advance(100);
-    expect(pauseRow()?.textContent).toContain("This space's browser keeps you signed in for its chats until you clear it.");
+    expect(pauseRow()?.textContent).toContain("Chats here share this sign-in until cleared.");
     expect(continueButtons()).toHaveLength(1);
     expect(pauseRow()?.contains(continueButtons()[0]!)).toBe(true);
     expect(continueButtons()[0]!.textContent).toBe("Let Octo continue");
     expect(continueButtons()[0]!.disabled).toBe(true);
-    expect(pauseRow()?.querySelector('[role="status"].sr-only')?.textContent)
-      .toBe("Fill the 2 highlighted fields on the page, then let Octo continue. Keep passwords and codes out of chat.");
+    const guidance = () => pauseRow()?.querySelector('[data-testid="browser-human-input-guidance"]');
+    expect(guidance()?.textContent).toContain("Wait for Octo to pause");
     expect(saysOctoIsStopping()).toBe(false);
     await act(async () => continueButtons()[0]!.click());
     await advance(50);
@@ -886,6 +890,8 @@ describe("Shared Browser view while Octo drives", () => {
     });
     await advance(200);
     expect(continueButtons()).toHaveLength(1);
+    expect(guidance()?.textContent).toBe("Fill the 2 highlighted fields.");
+    expect(guidance()?.closest(".sr-only")).toBeNull();
     expect(continueButtons()[0]!.disabled).toBe(false);
     await act(async () => continueButtons()[0]!.click());
     await advance(50);
@@ -908,7 +914,7 @@ describe("Shared Browser view while Octo drives", () => {
       mocks.actions = pauseAfterCard();
       await act(async () => root.render(<Host agentHolds holdingRunId={PAUSE_RUN} {...props} />));
       await advance(100);
-      expect(pauseRow()?.textContent).toContain("This space's browser keeps you signed in");
+      expect(pauseRow()?.textContent).toContain("share this sign-in until cleared");
       expect(continueButtons()).toHaveLength(1);
       expect(mocks.endHumanInput).not.toHaveBeenCalled();
       // The person presses Stop: the chat records it, while Octo still lets go.
@@ -1053,7 +1059,7 @@ describe("Shared Browser view while Octo drives", () => {
       stoppedRunIds={[CARD_RUN, "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"]} onContinue={onContinue} />));
     await advance(1_000);
     await browserComesUp();
-    expect(pauseRow()?.textContent).toContain("This space's browser keeps you signed in");
+    expect(pauseRow()?.textContent).toContain("share this sign-in until cleared");
     expect(toolbarStatus()?.textContent).toBe("Waiting for you");
     expect(continueButtons()).toHaveLength(1);
     expect(continueButtons()[0]!.disabled).toBe(false);

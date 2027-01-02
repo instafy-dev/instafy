@@ -20,6 +20,19 @@
       ],
       "earlier": []
     },
+    "gmail": {
+      "repo": "instafy-dev/skills",
+      "path": "packs/team/.agents/skills/gmail",
+      "commit": "dc445ac7b45183ecae2ec642385e8e61ae9f471c",
+      "version": "0.1.0",
+      "description": "Find and summarize Gmail threads and draft replies in private chat. Uses your Google sign-in in a private browser tab on this device in Instafy Desktop.",
+      "license": "MIT",
+      "settings": [],
+      "writes": [
+        "Mark an unread thread as read by opening it"
+      ],
+      "earlier": []
+    },
     "instafy-ar": {
       "repo": "instafy-dev/ar-skill-pack",
       "path": "skills/instafy-ar",
@@ -35,14 +48,15 @@
     "instafy-spatial": {
       "repo": "instafy-dev/skills",
       "path": "packs/spatial/.agents/skills/instafy-spatial",
-      "commit": "dd13fd28cb998c5d964f580e0e475b44970be9dc",
-      "version": "0.6.1",
+      "commit": "dc445ac7b45183ecae2ec642385e8e61ae9f471c",
+      "version": "0.6.2",
       "description": "Turn scans and 3D models into interactive websites, guided tours or room layouts you can edit in chat.",
       "license": "MIT",
       "entry": "spatial.mjs",
       "settings": [],
       "writes": [],
       "earlier": [
+        "dd13fd28cb998c5d964f580e0e475b44970be9dc",
         "1e231831af8e56c5aa06f6654fe5f39fd9fcda62",
         "fe1b01a663cfacbb4bb766744a28bd9c923879c9",
         "a9cdeab2048c9705bd596aa4a822fa3730341847",

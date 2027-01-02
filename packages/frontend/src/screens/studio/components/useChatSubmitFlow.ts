@@ -45,7 +45,7 @@ import { restoredPersonalBrowserHandles } from "./personalBrowserAi";
 import type { PersonalBrowserAiSetup } from "./usePersonalBrowserAiSetup";
 import { partnerPrimary, type PartnerChoice } from "./useAutomaticPartner";
 import { runChatSubmitPreflight } from "./chatSubmitPreflight";
-import { pressedBrowserCardSites } from "./browserRequest";
+import { pressedBrowserCardSites, privateBrowserIssue, type BrowserRequestHost } from "./browserRequest";
 import {
   buildSharedBrowserSubmitMetadata,
   resolveSharedBrowserSubmitRouting,
@@ -225,6 +225,7 @@ export function useChatSubmitFlow({
   clearPendingBrowserLaunchMode,
   composerArtifact,
   composerAwareness,
+  browserPrivacy,
   composerBrowserTransport,
   createConversation,
   createOrgInvitation,
@@ -310,6 +311,7 @@ export function useChatSubmitFlow({
   /** A choice on the current draft. Replays always carry their own context. */
   composerArtifact?: ComposerArtifact | null;
   composerAwareness?: ArtifactAwareness | null;
+  browserPrivacy?: BrowserRequestHost["browserPrivacy"];
   composerBrowserTransport?: "personal" | "shared" | null;
   createConversation: () => { localId: string };
   createOrgInvitation: (input: {
@@ -698,6 +700,13 @@ export function useChatSubmitFlow({
     };
     const hasBrowserTask = !automatic && (personalBrowserActive || sharedBrowserActive ||
       shouldApplyBrowserPageTarget || shouldApplyNewBrowserLaunch);
+    if (hasBrowserTask && messageRequiresAi) {
+      const issue = privateBrowserIssue(dispatchedMessage, personalBrowserActive ? "personal" : "shared", browserPrivacy);
+      if (issue) {
+        showStatus(issue, "warning", 5500);
+        return false;
+      }
+    }
     // The AI connection and credit gates hold an AI message, but not one whose
     // every agent runs on a turn engine such as Claude Code: its turns run on
     // the sender's own computer, on no AI connection of theirs and for no
@@ -1418,6 +1427,7 @@ export function useChatSubmitFlow({
     clearPendingBrowserLaunchMode,
     composerArtifact,
     composerAwareness,
+    browserPrivacy,
     composerBrowserTransport,
     createConversation,
     createOrgInvitation,
