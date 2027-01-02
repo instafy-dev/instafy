@@ -83,7 +83,10 @@ export interface ReadControllerWorkspaceFileParams extends WorkspaceReadPin {
   accessToken?: string | null;
   runtimeId?: string | null;
   originId?: string | null;
+  /** Limits the wait for the answer to begin. A file that is arriving may take longer. */
   timeoutMs?: number;
+  /** Stops the read, also while the file is arriving. The read then rejects. */
+  signal?: AbortSignal;
   /** `legacy` (default): prefer the runtime origin as before. */
   routing?: WorkspaceOriginRouting;
 }
@@ -412,6 +415,10 @@ export async function readWorkspaceFileAt(
   const normalizedPath = normalizeWorkspaceRelativePath(path);
   const runtimeHint = params.runtimeId ?? null;
   let originToken: OriginAccessTokenResponse | null = null;
+  const abortController =
+    typeof AbortController === "function" ? new AbortController() : null;
+  const abort = () => abortController?.abort();
+  params.signal?.addEventListener("abort", abort, { once: true });
 
   try {
     originToken = await requestOriginAccessToken(
@@ -434,6 +441,7 @@ export async function readWorkspaceFileAt(
             timeoutMs: params.timeoutMs,
           },
     );
+    params.signal?.throwIfAborted();
 
     if (!originToken) {
       return {
@@ -460,14 +468,7 @@ export async function readWorkspaceFileAt(
       typeof params.timeoutMs === "number" && Number.isFinite(params.timeoutMs) && params.timeoutMs > 0
         ? params.timeoutMs
         : WORKSPACE_READ_TIMEOUT_MS;
-    const abortController =
-      typeof AbortController === "function" ? new AbortController() : null;
-    const timeoutHandle =
-      abortController !== null
-        ? setTimeout(() => {
-            abortController.abort();
-          }, timeoutMs)
-        : null;
+    const timeoutHandle = abortController !== null ? setTimeout(abort, timeoutMs) : null;
 
     const response = await fetch(url, {
       headers: originHeaders(originToken.token, { accept: "application/json" }),
@@ -481,6 +482,7 @@ export async function readWorkspaceFileAt(
 
     if (response.status === 404) {
       const text = await response.text().catch(() => "");
+      params.signal?.throwIfAborted();
       const error = parseOriginErrorText(response.status, text, response.headers);
       return {
         ok: false,
@@ -564,6 +566,7 @@ export async function readWorkspaceFileAt(
       },
     };
   } catch (error) {
+    params.signal?.throwIfAborted();
     const timeoutMs =
       typeof params.timeoutMs === "number" && Number.isFinite(params.timeoutMs) && params.timeoutMs > 0
         ? params.timeoutMs
@@ -583,6 +586,8 @@ export async function readWorkspaceFileAt(
       originId: token?.originId ?? null,
       originMode: token?.mode ?? null,
     };
+  } finally {
+    params.signal?.removeEventListener("abort", abort);
   }
 }
 

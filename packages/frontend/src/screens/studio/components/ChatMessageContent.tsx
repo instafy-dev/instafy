@@ -992,6 +992,7 @@ function WorkspaceFileReferenceChip({
     }
 
     let cancelled = false;
+    const request = new AbortController();
     setPreviewState({ status: "loading" });
     void (async () => {
       try {
@@ -1001,6 +1002,7 @@ function WorkspaceFileReferenceChip({
             path,
             runtimeId: null,
             timeoutMs: WORKSPACE_FILE_PREVIEW_TIMEOUT_MS,
+            signal: request.signal,
           }),
         );
         if (cancelled) {
@@ -1036,6 +1038,8 @@ function WorkspaceFileReferenceChip({
         if (cancelled) {
           return;
         }
+        // The preview gave up, but the file may still be arriving.
+        request.abort();
         // Controller errors can include internal paths or transport details.
         const timedOut = error instanceof Error && error.message === "Preview is taking too long. Click the file to open it.";
         setPreviewState({ status: "error", message: timedOut
@@ -1046,6 +1050,7 @@ function WorkspaceFileReferenceChip({
 
     return () => {
       cancelled = true;
+      request.abort();
     };
   }, [previewCacheRef, previewOpen, previewLoadNonce, previewKey, projectId, reference.line, reference.path]);
 
