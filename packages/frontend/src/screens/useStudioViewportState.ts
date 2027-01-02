@@ -354,7 +354,11 @@ export function useStudioViewportState({
       // A late did-hide must not cut short a new opening (and vice versa).
       const settled = event.type === "keyboardDidHide" ? "closing" : "opening";
       // Dismissing a software keyboard can leave the editor focused. Consume the tap once.
-      if (settled === "opening") document.activeElement?.removeAttribute("data-keyboard-tap");
+      if (settled === "opening") {
+        document.activeElement?.removeAttribute("data-keyboard-tap");
+        const root = document.documentElement;
+        if (root.hasAttribute("data-iphone-keyboard")) root.dataset.iphoneKeyboard = "ready";
+      }
       setKeyboardMotion(current => current === settled ? undefined : current);
       hidePending = false;
     };

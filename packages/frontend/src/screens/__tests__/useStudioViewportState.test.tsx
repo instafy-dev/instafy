@@ -75,6 +75,7 @@ describe("Studio viewport and software-keyboard state", () => {
   afterEach(async () => {
     await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals();
     vi.useRealTimers();
+    delete document.documentElement.dataset.iphoneKeyboard;
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
@@ -385,7 +386,8 @@ describe("Studio viewport and software-keyboard state", () => {
     await render(); await focus();
     container.className = "chat-composer-form";
     const input = container.querySelector("input")!;
-    input.dataset.keyboardTap = "";
+    document.documentElement.dataset.iphoneKeyboard = "";
+    input.dataset.keyboardTap = "first";
     expect(state.keyboardMotion).toBeUndefined();
     await keyboardWillShow(336);
     expect(state.keyboardMotion).toBe("opening");
@@ -393,6 +395,7 @@ describe("Studio viewport and software-keyboard state", () => {
     await resize(464, 464);
     expect(state.keyboardMotion).toBeUndefined();
     expect(input.hasAttribute("data-keyboard-tap")).toBe(false);
+    expect(document.documentElement.dataset.iphoneKeyboard).toBe("ready");
     input.blur();
     await keyboardWillHide(); await resize(800, 800);
     expect(state.keyboardMotion).toBe("closing");
