@@ -135,7 +135,7 @@ describe("useConnectActions", () => {
   it.each<[string, () => Copy, string]>([
     ["changed", () => earlierCopyOf("notion", (copy) => { copy["SKILL.md"] = "e".repeat(40); }), "Studio won\u2019t replace them"],
     ["updated", () => copyOf("notion"), "is up to date"],
-    ["removed", () => copyOf("freefinance"), "Setup runs here, in this chat."],
+    ["removed", () => copyOf("freefinance"), listedPlugin("notion").plugin.description],
     ["out of reach", () => ({}), "Couldn\u2019t check the skill files"],
   ])("sends nothing for a copy that was %s after the sheet looked, and says so", async (_label, now, words) => {
     files = earlierCopyOf("notion");

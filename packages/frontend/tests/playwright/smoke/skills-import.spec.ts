@@ -434,12 +434,12 @@ test.describe("Skills command", () => {
     // change. What Notion calls the value is the plugin's to say, on the key
     // card in the setup conversation this Connect button starts.
     await expect(page.getByTestId("connect-confirm-needs-line")).toContainText(
-      "Setup will ask you for one value from Notion, in a card you paste into.",
+      "Enter one value from Notion in the setup card.",
     );
     await expect(page.getByTestId("connect-confirm-needs-line")).not.toContainText(
       "Installation access token",
     );
-    await expect(page.getByTestId("connect-confirm-access-line")).toContainText("Outside this space, it can");
+    await expect(page.getByTestId("connect-confirm-access-line")).toContainText("Can add text to a page");
     expect(await userBubbles.count()).toBe(userBubbleCountBefore);
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("connect-sheet")).toHaveCount(0);

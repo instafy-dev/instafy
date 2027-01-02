@@ -47,9 +47,9 @@
     "gmail": {
       "repo": "instafy-dev/skills",
       "path": "packs/team/.agents/skills/gmail",
-      "commit": "0d4bc4369799e579dd2d8e442536879a3edd13fe",
-      "version": "0.1.1",
-      "description": "Find and summarize Gmail threads and draft replies in private chat. Uses your Google sign-in in a private browser tab on this device in Instafy Desktop.",
+      "commit": "a0a43823eac778916f2ea94aa260a19265be3670",
+      "version": "0.1.2",
+      "description": "Find and summarize Gmail threads. Draft replies in chat.",
       "license": "MIT",
       "settings": [],
       "writes": [
@@ -75,6 +75,7 @@
         ]
       },
       "earlier": [
+        "0d4bc4369799e579dd2d8e442536879a3edd13fe",
         "dc445ac7b45183ecae2ec642385e8e61ae9f471c"
       ]
     },
@@ -225,9 +226,9 @@
     "outlook": {
       "repo": "instafy-dev/skills",
       "path": "packs/team/.agents/skills/outlook",
-      "commit": "59220b8f091098fdcedb62b28714757ce52a2a3e",
-      "version": "0.1.1",
-      "description": "Find messages and summarize Outlook search results in a private chat using your signed-in browser on this device in Instafy Desktop.",
+      "commit": "a0a43823eac778916f2ea94aa260a19265be3670",
+      "version": "0.1.2",
+      "description": "Find Outlook messages and summarize search results.",
       "license": "MIT",
       "settings": [],
       "writes": [],
@@ -260,6 +261,7 @@
         ]
       },
       "earlier": [
+        "59220b8f091098fdcedb62b28714757ce52a2a3e",
         "0d4bc4369799e579dd2d8e442536879a3edd13fe"
       ]
     }

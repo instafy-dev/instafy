@@ -296,7 +296,7 @@ describe("SecretRequestEntry", () => {
       await renderEntry(request, details(), "project-1", privateTarget);
       expect(save).not.toHaveBeenCalled();
       expect(button()?.textContent).toBe("Save key");
-      expect(text()).toContain("@octo will then check the connection.");
+      expect(text()).toContain("Save it to this space so @octo can check the connection.");
       expect(query("input")).toBeNull();
       await act(async () => button()!.click());
       expect(text()).toContain("focus the button and press Enter");

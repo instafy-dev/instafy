@@ -7,7 +7,7 @@ import { buildSkillStartMessage } from "../../../conversations/skillCommands";
 import { useConversation } from "../../../conversations/useConversation";
 import type { ChatMessage } from "../types";
 import { ChatActionCard } from "./ChatActionCard";
-import { accessLine, buildConnectorImportMessage, SKILL_CONNECTORS } from "./connectors";
+import { accessLine, buildConnectorImportMessage, PERSONAL_BROWSER_SETUP, SKILL_CONNECTORS } from "./connectors";
 import { PluginOAuth } from "./device-auth/PluginOAuth";
 import { CredentialSetupContext } from "./credentialSetup";
 import { verifyInstalledConnector } from "./useInstalledSkillNames";
@@ -90,11 +90,13 @@ export function PluginSetupCard({ message, projectId, details }: {
       setBusy(false);
     }
   };
+  const summary = installed ? "Check saved access." : connector.plugin.description;
   return <ChatActionCard
-    icon={<connector.mark className="h-5 w-5" aria-hidden />}
-    overline={name}
-    title={installed ? `Continue ${name} setup?` : `Add ${name} to this space?`}
-    description={installed ? "Use the installed plugin and check any saved access." : connector.plugin.description}
+    title={<span className="flex items-center gap-2">
+      <connector.mark className="h-5 w-5 shrink-0" aria-hidden />
+      {installed ? `Continue ${name} setup?` : `Add ${name} to this space?`}
+    </span>}
+    description={connector.plugin.capabilities.browser === "personal" ? `${summary} ${PERSONAL_BROWSER_SETUP}` : summary}
     actions={[{
       id: "confirm", testId: "plugin-setup-confirm", variant: "primary",
       label: installed ? "Continue setup" : `Connect ${name}`, onPress: () => void confirm(),
