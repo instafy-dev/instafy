@@ -109,7 +109,7 @@ function HumanInputControls(props: HumanInputControlsProps & { takeOver?: ReactN
     ? "Continuing Octo's task. Input remains locked."
     : "Waiting for agent control to stop. Input remains locked.";
   return (
-    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2" data-testid="browser-human-input-controls" data-browser-session-safe-zone="true">
+    <div className={`flex min-w-0 max-w-full flex-wrap items-center gap-2 ${props.inRow ? "justify-end" : ""}`} data-testid="browser-human-input-controls" data-browser-session-safe-zone="true">
       {shown ? (
         <Button type="button" preset="inline" variant="primary" className="shrink-0"
           isDisabled={!canPress || state.busy !== null || props.canContinue === false} title={title}
@@ -121,7 +121,7 @@ function HumanInputControls(props: HumanInputControlsProps & { takeOver?: ReactN
         <Text as="span" variant="caption" tone="muted" role="status">{state.busy === "continue" ? "Continuing…" : "Stopping Octo…"}</Text>
       ) : props.takeOver ?? null}
       {state.active && !props.inRow ? <span className="sr-only" role="status">{shown ? manualGuidance : waitingGuidance}</span> : null}
-      {state.error && !props.inRow ? <InlineNotice tone="danger" appearance="inline" role="alert" className="basis-full">{state.error}</InlineNotice> : null}
+      {state.error ? <InlineNotice tone="danger" appearance="inline" role="alert" className="basis-full">{state.error}</InlineNotice> : null}
     </div>
   );
 }
@@ -149,7 +149,6 @@ export function BrowserHumanInputRow({ spaceHasTeammates, extraAction, ...props 
         {extraAction}
         <HumanInputControls {...props} inRow />
       </div>}
-      {shown && state.error && <InlineNotice tone="danger" appearance="inline" role="alert" className="basis-full">{state.error}</InlineNotice>}
     </div>
   );
 }
