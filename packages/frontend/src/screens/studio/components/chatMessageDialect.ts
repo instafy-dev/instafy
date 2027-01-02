@@ -731,8 +731,15 @@ function parseMessageTableDelimiter(line: string): MessageTableAlignment[] | nul
   return align;
 }
 
+// Include any blank lines between a leading fence and its first visible text.
+export function draftCodeStart(text: string): number {
+  const opening = text.match(/^\s*[`~][^\n]*\s*/)?.[0];
+  return opening && parseCodeFenceOpening(opening.trimEnd()) ? opening.length : -1;
+}
+
 export function isPendingDraftMarker(text: string): boolean {
   const line = text.replace(/^(?:[ \t]*\r?\n)+/, "");
+  if (/^[ \t]*(?:`{1,2}|~{1,2})$/.test(line) || draftCodeStart(line) === line.length) return true;
   // A bullet can arrive with just the opening stars of a bold title.
   return /^ {0,3}#{1,6}[ \t]*$/.test(line) || /^[ \t]*[-*](?:[ \t]+\*{1,2})?[ \t]*$/.test(line);
 }
@@ -1024,7 +1031,8 @@ export function parseMessageContentBlocks(content: string, ownMessage = false, i
   flushQuote();
   flushParagraph();
   flushTable();
-  // An unclosed fence runs to the end of the message, per CommonMark.
-  flushCode();
+  // Wait for content before moving the shimmer into an open fence.
+  // Blank code lines have already been trimmed to empty strings.
+  if (!isReplyDraft || pendingCode?.block.lines.some(Boolean)) flushCode();
   return blocks.length > 0 ? blocks : [{ kind: "paragraph", line: "" }];
 }

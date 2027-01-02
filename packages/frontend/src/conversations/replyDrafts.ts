@@ -3,7 +3,7 @@ import { usePrefersReducedMotion } from "../components/OctoMark";
 import type { ControllerEventPayload } from "../services/runtimeController/runs";
 import type { ChatMessage } from "../screens/studio/types";
 import { getControllerConversationNoticeKind, readChatRunStopNotice } from "../screens/studio/components/controllerConversationNotice";
-import { isPendingDraftMarker } from "../screens/studio/components/chatMessageDialect";
+import { draftCodeStart, isPendingDraftMarker } from "../screens/studio/components/chatMessageDialect";
 import { getMessageType } from "../screens/studio/components/chatMessageMetadata";
 
 /**
@@ -304,7 +304,8 @@ function useDisplayedDrafts(conversationId: string | null, drafts: ReplyDraft[])
       const due = prior?.due ?? latest;
       const step = ({ length, deadline }: DraftBurst) =>
         Math.ceil((length - before.length) / Math.max(1, Math.ceil((deadline - now) / DRAFT_STEP_MS)));
-      const target = before.length + Math.max(8, step(due), step(latest));
+      // Never split the first visible batch back down to an empty code fence.
+      const target = before.length + Math.max(8, step(due), step(latest), before ? 0 : draftCodeStart(draft.text));
       if (target >= draft.text.length) return draft;
       // Leave URLs whole and skip spaces inside Markdown link labels.
       const boundary = draft.text.slice(target).search(draft.text.includes("://") ? /\s/u : /[\s。！？]/u);
