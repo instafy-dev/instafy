@@ -295,6 +295,37 @@ describe("Chat browser request handoff", () => {
     expect(value.activate).toHaveBeenCalledExactlyOnceWith("personal", null);
   });
 
+  it("checks a selected private skill again at dispatch and on retry without the card", async () => {
+    value.messages = [request("device", { task: "Open https://app.example.test", selectedSkills: ["unknown", "gmail"] })];
+    value.browserPrivacy = "private";
+    await render();
+    const opening = await begin();
+    value.open = value.personalReady = true;
+    value.browserPrivacy = "sharing";
+    await render(); await advance();
+    expect((await opening.result)?.message).toContain("sharing");
+    expect(value.continueTask).not.toHaveBeenCalled();
+
+    value.browserPrivacy = "private";
+    await render();
+    const attempt = await begin();
+    await advance();
+    expect(await attempt.result).toBeNull();
+    const [, dispatchContent, { display, metadata, assertGuideCurrent }] = vi.mocked(value.continueTask).mock.calls[0]!;
+    expect(assertGuideCurrent!).not.toThrow();
+    expect(metadata).toEqual({ browserRequestOf: "message:request-1", browserPersonalOnly: true });
+
+    const notice: ChatMessage = { id: "notice-1", role: "user", content: display!, timestamp: 2,
+      metadata: { prompt_metadata: { ...metadata, dispatchContent, browserTransport: "desktop-personal" } } };
+    value.messages = [notice];
+    value.browserPrivacy = "group";
+    await render();
+    expect(assertGuideCurrent!).toThrow("private chat");
+    await act(async () => { expect(await lastState!.retryContinuation(notice, {})).toBe(false); });
+    expect(value.onError).toHaveBeenLastCalledWith(expect.stringContaining("private chat"));
+    expect(value.continueTask).toHaveBeenCalledTimes(1);
+  });
+
   it("reads the task back from the continuation when its card is no longer loaded", async () => {
     const task = "Open https://app.example.test/settings and stop on API keys.";
     const notice: ChatMessage = { id: "notice-1", role: "user", content: "Octo opened Instafy's browser for app.example.test", timestamp: 2,

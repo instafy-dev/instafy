@@ -1,3 +1,4 @@
+import { promptMetadataRecords } from "../../../conversations/promptMetadata";
 import { SKILL_CONNECTORS } from "./connectors";
 import { createContext } from "react";
 import { didSendFailForPromptSentFromThisPage } from "../../../conversations/sentPromptRegistry";
@@ -5,6 +6,8 @@ import type { ChatMessage } from "../types";
 import { extractMessageDetails, getMessageType } from "./chatMessageMetadata";
 import type { BrowserTransport } from "./usePersonalBrowserBridge";
 import { isRecord } from "../../../utils/isRecord";
+
+const privateConnectors = SKILL_CONNECTORS.filter(c => c.plugin.capabilities.browser === "personal");
 
 /** The choice on this space's hosted machine limit, for a pending walkthrough. */
 export type BrowserLimitChoice = "waiting" | "retry" | "dismiss" | "cancel";
@@ -15,6 +18,8 @@ export type BrowserGuideGuard = () => void;
 export type BrowserRequest = {
   task: string;
   location: "auto" | "device" | "workspace";
+  /** A reviewed skill restricts the handoff even when the task names no service. */
+  personalBrowserOnly?: true;
   /**
    * Octo builds something (a page, a map) from what the browser finds, so
    * the browser turn hands its findings back (browserHandBack.ts). A card
@@ -136,7 +141,11 @@ export function browserRequestFromMessage(message: ChatMessage): BrowserRequest 
   if (!value || typeof value.task !== "string" || !value.task.trim() || value.task.length > 8_000) return null;
   if (value.location !== "auto" && value.location !== "device" && value.location !== "workspace") return null;
   const setupUrl = setupDestination(value, value.task);
+  const skills = value.selectedSkills;
+  const personalBrowserOnly = Array.isArray(skills) &&
+    privateConnectors.some(c => skills.includes(c.skillName));
   return {
+    ...(personalBrowserOnly ? { personalBrowserOnly: true as const } : {}),
     ...(setupUrl ? { setupUrl } : {}),
     task: value.task.trim(),
     location: value.location,
@@ -176,18 +185,23 @@ export function macWindowBlockReason(mode: InstafyDesktopPersonalBrowserStatus["
     : null;
 }
 
-// Only refuse a handoff. A service name or address never grants access, starts
-// a browser or selects a different profile. This is not a navigation policy.
-export function privateBrowserIssue(
-  task: string, transport: BrowserTransport, privacy: BrowserRequestHost["browserPrivacy"], available = true,
-): string | null {
-  const hosts = hostsNamedIn(task);
+// Unstructured prompts, older cards and even a card with a misleading skill
+// ID still get the deny-only name and address check. No hint grants access.
+export function needsPrivateBrowser({ task, personalBrowserOnly }: Pick<BrowserRequest, "task" | "personalBrowserOnly">): boolean {
+  if (personalBrowserOnly) return true;
+  const hosts = [...hostsNamedIn(task)];
   const words = " " + task.toLowerCase().replace(/[^\p{L}\p{N}@]+/gu, " ") + " ";
-  const matched = SKILL_CONNECTORS.some(c => c.personalBrowserOnly && (
-    c.linkHosts?.some(host => hosts.has(host)) ||
-    [c.name, ...(c.personalBrowserOnly.aliases ?? [])].some(name => words.includes(" " + name.toLowerCase() + " "))
+  return privateConnectors.some(c => (
+    c.linkHosts?.some(site => hosts.some(host => host === site || host.endsWith("." + site))) ||
+    [c.name, ...(c.plugin.connector.aliases ?? [])].some(name => words.includes(" " + name.toLowerCase() + " "))
   ));
-  if (!matched) return null;
+}
+
+export function privateBrowserIssue(
+  request: Pick<BrowserRequest, "task" | "personalBrowserOnly">,
+  transport: BrowserTransport, privacy: BrowserRequestHost["browserPrivacy"], available = true,
+): string | null {
+  if (!needsPrivateBrowser(request)) return null;
   if (!available) return "Open this chat in the Instafy desktop app to use the browser on this device.";
   if (privacy === "sharing") return "Stop sharing your tab before opening this site.";
   if (privacy !== "private") return "Use a private chat without other people for this task.";
@@ -197,7 +211,7 @@ export function privateBrowserIssue(
 /** Why pressing this card cannot open a browser here, or null when it can. */
 export function browserRequestUnavailableReason(request: BrowserRequest, host: BrowserRequestHost): string | null {
   const transport = browserRequestTransport(request, host.transport, host);
-  const issue = privateBrowserIssue(request.task, transport, host.browserPrivacy, host.personalAvailable);
+  const issue = privateBrowserIssue(request, transport, host.browserPrivacy, host.personalAvailable);
   if (issue) return issue;
   if (transport === "personal") {
     if (!host.personalAvailable) return "This uses the browser on your device. Open this chat in the Instafy desktop app to continue.";
@@ -292,6 +306,8 @@ const OLDER_CONTINUATION_PREFIX =
  * than the person's own words, and the card as answered, also after a reload.
  */
 export const BROWSER_REQUEST_OF_METADATA_KEY = "browserRequestOf";
+/** Keep the restriction for a retry without copying the model's skill list. */
+export const BROWSER_PERSONAL_ONLY_METADATA_KEY = "browserPersonalOnly";
 /** Prompt metadata on a continuation Studio sent by itself, without a press. */
 export const BROWSER_AUTO_STARTED_METADATA_KEY = "browserAutoStarted";
 /**
@@ -316,16 +332,6 @@ export const BROWSER_HANDS_BACK_METADATA_KEY = "browserHandsBack";
  * and the page itself).
  */
 export const BROWSER_CONTINUES_RUN_METADATA_KEY = "browserContinuesRunId";
-
-function promptMetadataRecords(metadata: unknown): Record<string, unknown>[] {
-  if (!isRecord(metadata)) return [];
-  const records = [metadata];
-  for (const key of ["prompt_metadata", "promptMetadata"]) {
-    const nested = metadata[key];
-    if (isRecord(nested)) records.push(nested);
-  }
-  return records;
-}
 
 function readJobId(metadata: unknown): string | null {
   if (!isRecord(metadata)) return null;
@@ -394,7 +400,10 @@ export function pressedBrowserCardSites(
       continue;
     }
     const request = browserRequestFromContinuationPrompt(message);
-    if (request) sites.push(...browserRequestDestinations(request.task));
+    // A personal tab never authorizes a site in the Workspace browser.
+    if (request?.location === "workspace" && !needsPrivateBrowser(request)) {
+      sites.push(...browserRequestDestinations(request.task));
+    }
   }
   return mergeBrowserCardSites(sites);
 }
@@ -454,8 +463,9 @@ export function browserRequestFromContinuationPrompt(
   message: Pick<ChatMessage, "role" | "metadata" | "content">,
 ): BrowserRequest | null {
   if (!readBrowserRequestOf(message)) return null;
+  const records = promptMetadataRecords(message.metadata);
   const notice = typeof message.content === "string" ? message.content.trim() : "";
-  for (const record of promptMetadataRecords(message.metadata)) {
+  for (const record of records) {
     const dispatched = record["dispatchContent"];
     if (typeof dispatched !== "string") continue;
     let task = dispatched.trim();
@@ -463,9 +473,11 @@ export function browserRequestFromContinuationPrompt(
     if (!task || task.length > 8_000 || task === notice) continue;
     const transport = record["browserTransport"] ?? record["browser_transport"];
     const location = transport === "shared" ? "workspace" : transport === "desktop-personal" ? "device" : "auto";
-    const continueBuilding = promptMetadataRecords(message.metadata)
-      .some((entry) => entry[BROWSER_HANDS_BACK_METADATA_KEY] === true);
-    return { task, location, ...(continueBuilding ? { continueBuilding: true } : {}) };
+    return {
+      task, location,
+      ...(records.some(entry => entry[BROWSER_HANDS_BACK_METADATA_KEY] === true) ? { continueBuilding: true } : {}),
+      ...(records.some(entry => entry[BROWSER_PERSONAL_ONLY_METADATA_KEY] === true) ? { personalBrowserOnly: true as const } : {}),
+    };
   }
   return null;
 }

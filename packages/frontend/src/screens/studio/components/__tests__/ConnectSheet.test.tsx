@@ -42,6 +42,8 @@ const slack: SkillConnector = {
     description: "Read and answer in your Slack channels.",
     license: "MIT",
     entry: "slack.mjs",
+    capabilities: { api: true },
+    connector: { name: "Slack", category: "chat", keywords: ["team"] },
     settings: ["SLACK_BOT_TOKEN"],
     writes: ["Post a message", "Add a reaction"],
     earlier: [],

@@ -537,7 +537,7 @@ import { resolveChatTranscriptIdentityLayout, useOpeningSpeakerLayout } from "./
 import { resolveSharedBrowserControlOwner } from "./sharedBrowserControlOwner";
 import { useSharedBrowserApprovalTransport } from "./useSharedBrowserApprovalTransport";
 import { useChatBrowserHandoff } from "./useChatBrowserHandoff";
-import { BROWSER_HUMAN_INPUT_CONTINUE_PROMPT, isLetOctoContinuePrompt } from "./useBrowserHumanInput";
+import { isLetOctoContinuePrompt } from "./useBrowserHumanInput";
 import { browserHandBackRetry, browserHandBackSender, useBrowserHandBack } from "./useBrowserHandBack";
 import {
   useChatBrowserRequest,
@@ -5708,6 +5708,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     runtimeId: resolvedBrowserRuntimeId,
     page: browserHandoffPage,
     runs: activeConversationRuns,
+    recentMessages,
+    browserPrivacy,
     browserCardSites: pressedCardSites,
     personal: personalBrowser,
     agentHandle: typingAgentHandle,
@@ -5994,7 +5996,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       return browserRequestState.retryContinuation(promptMessage, retryMetadata);
     }
     try {
-      if (await browserHandoff.retryContinue(BROWSER_HUMAN_INPUT_CONTINUE_PROMPT, retryMetadata)) return true;
+      if (await browserHandoff.retryContinue(promptMessage, retryMetadata)) return true;
       showStatus("Open the browser to try again.", "warning", 4000);
     } catch (error) {
       showStatus(error instanceof Error && error.message ? error.message : "Unable to continue.", "error", 6000);
@@ -8100,7 +8102,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                 ) : null}
                 humanInputIdentityKey={browserHandoff.identityKey}
                 onContinueAfterHumanInput={(message, mode, afterSignIn) => afterSignIn
-                  ? browserHandoff.continuePersonal(message, mode, {
+                  ? browserHandoff.continuePersonalRun(message, mode, {
                     display: "Sign-in detected. Continuing setup.",
                     guide: { afterSignIn },
                     assertGuideCurrent: () => {

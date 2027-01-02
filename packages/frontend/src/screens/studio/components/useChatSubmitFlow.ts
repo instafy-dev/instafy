@@ -701,7 +701,7 @@ export function useChatSubmitFlow({
     const hasBrowserTask = !automatic && (personalBrowserActive || sharedBrowserActive ||
       shouldApplyBrowserPageTarget || shouldApplyNewBrowserLaunch);
     if (hasBrowserTask && messageRequiresAi) {
-      const issue = privateBrowserIssue(dispatchedMessage, personalBrowserActive ? "personal" : "shared", browserPrivacy);
+      const issue = privateBrowserIssue({ task: dispatchedMessage }, personalBrowserActive ? "personal" : "shared", browserPrivacy);
       if (issue) {
         showStatus(issue, "warning", 5500);
         return false;

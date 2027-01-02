@@ -14,7 +14,7 @@ ordinary files. It is not a plugin, and changing the plugin never touches it.
 
 | | Comes with the machine | Added to a space |
 | --- | --- | --- |
-| Today | Maps, Blender | Gmail, Notion, FreeFinance, Instafy AR, Instafy Spatial |
+| Today | Maps, Blender | Gmail, Outlook, Notion, FreeFinance, Instafy AR, Instafy Spatial |
 | Files | One copy per machine, beside the runtime | `.agents/skills/<name>/` in the space, saved with it |
 | How | Nothing to do | **Connect a tool**, or `/skills import <address>` in a chat |
 | Version | The one this release pins | The one Studio listed, or the one at the address, until somebody presses **Update** |
@@ -67,7 +67,14 @@ before building a frame system of our own.
   "license": "MIT",
   "entry": "notion.mjs",
   "settings": ["NOTION_API_KEY"],
-  "writes": ["Add text to a page", "Create a page"]
+  "writes": ["Add text to a page", "Create a page"],
+  "capabilities": { "api": true, "view": true },
+  "connector": {
+    "name": "Notion",
+    "category": "docs",
+    "keywords": ["notes", "docs", "wiki", "database"],
+    "linkHosts": ["notion.so", "notion.com"]
+  }
 }
 ```
 
@@ -81,9 +88,12 @@ before building a frame system of our own.
 | `entry` | The main script, an `.mjs` file, written without `./`. Leave the line out when there is none |
 | `settings` | The settings it can use, named as in the guide's table, at most 16. `[]` for none. Instafy keeps some names for itself, such as the usual ones of OpenAI, Supabase and Hetzner: call an OpenAI key `APP_OPENAI_API_KEY`, not `OPENAI_API_KEY`. Once a name is on `main` it has to stay, because people may have saved a value under it |
 | `writes` | What it can change outside the space: at most 8 short phrases like `Create a page`, without a full stop. `[]` for nothing. Nothing enforces this line, so the guide must tell Octo to show each change first and wait for a yes |
+| `capabilities` | Declare only what the plugin uses. `api: true` means it calls a service API, `view: true` means it creates an interactive result, and `browser: "personal"` requires a private tab on this device. These can be combined. They grant no access. |
+| `connector` | Reviewed presentation for a plugin listed in Connect. The list needs both this object and `capabilities`. Custom imports need neither. |
 
-A plugin that comes with the machine has these lines too, and
-[a few more](Skill-Packs.md#more-lines-in-the-small-file) for its commands and its release. A script in its
+A plugin that comes with the machine leaves out `connector`. Studio lists it only when the machine
+reports it. Its file includes
+[additional fields](Skill-Packs.md#more-lines-in-the-small-file) for its commands and its release. A script in its
 repository writes them all, so change them [there](Skill-Packs.md#pinning) and not in the file.
 
 ## Add a plugin
@@ -192,23 +202,19 @@ For one that Connect should list, you need Git, Node.js, pnpm and a checkout of 
    node scripts/plugins.mjs update group-order --repo instafy-dev/skills --path packs/food/.agents/skills/group-order
    ```
 
-   Then add one entry to [`connectors.ts`](../packages/frontend/src/screens/studio/components/connectors.ts)
-   with what only Studio decides. It reaches people with the next Studio release.
+   The command copies `connector` and `capabilities` from the exact commit. Review both in the
+   generated diff. The next Studio build uses that row directly. A new plugin using an existing
+   category and icon needs no Studio code.
 
-   ```ts
-   {
-     ...plugin("group-order"),
-     name: "Food Shop", mark: ShoppingBag, category: "food", featured: false,
-     keywords: ["food", "lunch", "order"], linkHosts: ["foodshop.example"],
-   },
-   ```
-
-   - `name` is a product's own name, not an everyday word like Calendar: Studio drops a sentence from any
-     other plugin's key card when it contains this name.
-   - `mark` is an icon from `iconoir-react`, or a logo you add to `connectorMarks.tsx`.
-   - `category` is one of `CONNECTOR_CATEGORIES`, where one more line adds one. `keywords` are lower case.
-   - `linkHosts` are websites that belong to this product alone. A link to one in a chat shows the product's
-     mark instead of its address.
+   - Give `connector` a distinct product `name`, a `category` from
+     [the list](../packages/frontend/src/screens/studio/components/connectors.ts) and lowercase
+     `keywords`. An optional `icon` names a built-in mark. Omit it for a puzzle piece.
+   - Optional `linkHosts` are bare lowercase hosts owned by the service. They also identify
+     links in chat. Check ownership and subdomains when reviewing the row.
+   - Use `region` for a regional service. The optional `featured` and numeric `order` control
+     placement. Unranked entries follow ranked entries in plugin ID order.
+   - An optional `offer` with specific lowercase `phrases` and optional file `extensions`
+     can suggest a setup card for a tool without settings. It cannot authorize installation.
 
    Some tests write out what Connect shows, so a new entry changes them too:
 
@@ -223,7 +229,7 @@ For one that Connect should list, you need Git, Node.js, pnpm and a checkout of 
 ## Browser-only guides
 
 In a private Desktop chat with your own AI, try “Hey please connect my Gmail for me”.
-You can also find Gmail in **Connect → Email and calendar**. Adding the guide installs
+You can find Gmail and Outlook Mail in **Connect → Email and calendar**. Adding the guide installs
 instructions. It does not check the Google account. For a first check, ask Octo to search
 for a specific subject and show the result count without opening any messages.
 Choose **This device**, sign in if prompted and check the account shown on the site.
@@ -234,11 +240,16 @@ across spaces and restarts on this device. The plugin keeps no second mailbox ca
 Google can require a new sign-in. Background runs have no attached Personal Browser.
 Use a reminder to come back and check together.
 
-A reviewed connector can set `personalBrowserOnly` with optional service aliases.
-For browser requests naming that service or its listed hosts, Studio checks the chosen
-browser, chat participants and tab sharing. This check can only stop a handoff. It cannot
-grant access, identify an unnamed destination or police navigation inside an open tab.
-The guide must still require the intended profile and stop when it cannot verify privacy.
+For a two-file guide like [Outlook](https://github.com/instafy-dev/skills/tree/main/packs/team/.agents/skills/outlook),
+set `capabilities.browser` to `"personal"`, list the service in `connector.linkHosts` and include
+any alternative names in `connector.aliases`. In `SKILL.md`, tell Octo to use the exact plugin ID
+in the browser action’s `skill` field and set `browserLocation` to `device`.
+
+Studio checks the selected skill IDs against the reviewed catalog. A personal browser task needs a
+private chat and an unshared tab on this device. Retries keep that requirement even if the original
+card is no longer loaded. Hosts, names and aliases can also stop a handoff, including for ordinary
+messages, older clients and a mismatched ID. None of these hints can grant access, switch profiles
+or control navigation inside a tab. The guide must still stop when it cannot verify privacy.
 
 ## Optional sign-in support
 
@@ -281,7 +292,7 @@ A machine with an older Instafy does not know `/skills update`. It answers that 
 changes nothing. Update the Desktop app, or start the cloud machine again, and press **Update** once more.
 
 To go back, restore the old files, keep every setting that was added since in `settings` and in the guide's
-table, and raise the version again. To take a plugin off the list, delete its row and its entry. Copies in
+table, and raise the version again. To take a plugin off the list, remove its entries from both generated files. Copies in
 spaces keep working. A listed plugin's folder cannot move.
 
 ### Before you list or update one

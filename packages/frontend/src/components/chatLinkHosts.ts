@@ -9,7 +9,7 @@ import { PRODUCT_CONNECTORS, type ProductConnector } from "../screens/studio/com
  * it liked and the person would have nothing to read but the word Notion.
  *
  * So a link is drawn one of two ways. A host on this list is a host a reviewer
- * approved in connectors.ts, and it carries its own mark: the person sees the
+ * approved in the pinned catalog or built-in list. The person sees the
  * product, not a string. Every other host is written out beside the label, so
  * the label can never be the only thing they have to go on.
  *

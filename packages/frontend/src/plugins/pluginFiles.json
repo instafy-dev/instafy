@@ -1,7 +1,7 @@
 {
   "freefinance": {
     "files": {
-      ".instafy-pack.json": "382ba408421e936751c5004a7589f6c609be2878",
+      ".instafy-pack.json": "2f59324c277dbb3f6376f617e19685999e8cc155",
       "README.md": "ba41972ae0fa86224110d687fec9d5d270756876",
       "SKILL.md": "72c26f5a29230f8ebc775cb5595f933827002b05",
       "client.mjs": "366cca2718a3a9bf9bd89c48d38e1d08be5d7cb0",
@@ -9,6 +9,9 @@
       "test/client.test.mjs": "a87adc6ea70bad6227b6d33d18ed2a2dbe82c8fe"
     },
     "older": {
+      ".instafy-pack.json": [
+        "382ba408421e936751c5004a7589f6c609be2878"
+      ],
       "package.json": [
         "2a41f3d9a36c8cd6f6d734b9079dad0f236a0221",
         "d63cb02b0ad04f51fc2328e37b85215e18e94e04"
@@ -46,14 +49,21 @@
   },
   "gmail": {
     "files": {
-      ".instafy-pack.json": "073dc27fbb021b987e97102c4209b78f984f9eee",
-      "SKILL.md": "67f8768cd9fe35ea77c1b878d66ee639424907ae"
+      ".instafy-pack.json": "cd5f0d52acd981a15fefe49dc57f8a7a0356e664",
+      "SKILL.md": "d0046242d1db4b9ee65ebd6850104bb5ae286560"
     },
-    "older": {}
+    "older": {
+      ".instafy-pack.json": [
+        "073dc27fbb021b987e97102c4209b78f984f9eee"
+      ],
+      "SKILL.md": [
+        "67f8768cd9fe35ea77c1b878d66ee639424907ae"
+      ]
+    }
   },
   "instafy-ar": {
     "files": {
-      ".instafy-pack.json": "c3c2529a2c77904f3d643b1be96d07371a0d4129",
+      ".instafy-pack.json": "54877ca1fba580cc477b9f911737171ab6fa9d5f",
       "LICENSE": "4694ee862c8f6396a3c068df80bf490cd40fd811",
       "SKILL.md": "be839c008354dcb5017624d73c48a1aa48a4fc71",
       "examples/cube.json": "cb3b223290c88125f7f0bf6717c03acc68f1b65a",
@@ -64,6 +74,9 @@
       "scripts/probe.mjs": "4450f870cdacefd10049f89e092659ea2bf7d13f"
     },
     "older": {
+      ".instafy-pack.json": [
+        "c3c2529a2c77904f3d643b1be96d07371a0d4129"
+      ],
       "SKILL.md": [
         "12964e4473e7b545e4439117279de208f3fc00d2",
         "8885f2359065d0abf70ead3f6c913e63d8b01006",
@@ -95,7 +108,7 @@
   },
   "instafy-spatial": {
     "files": {
-      ".instafy-pack.json": "d49b0b595fa9cca4cb175ff948d66e15a3b2ddb1",
+      ".instafy-pack.json": "4154df99f75dc4d86fcc3b3fcdf9bb808aca95d6",
       "SKILL.md": "c81587841c8de3937694e7e75533d7275e4edd5c",
       "package-lock.json": "aaf15126882bd454dd51f347a34ca9d59d2f397f",
       "package.json": "74618533267127bb8d27482e0af35061d54b0b7c",
@@ -120,6 +133,7 @@
     },
     "older": {
       ".instafy-pack.json": [
+        "d49b0b595fa9cca4cb175ff948d66e15a3b2ddb1",
         "994e676777d1ef0c295a8a77213dfd043f1f8612",
         "42ac760c14bb848376bf6c8138c5559490073d45",
         "6b13e7d300cf8a068008393351969261bb7cc3bc",
@@ -254,7 +268,7 @@
   },
   "notion": {
     "files": {
-      ".instafy-pack.json": "eb075ca6274872f7f8d13d92be5e1b5f4188076f",
+      ".instafy-pack.json": "76e81ce5a50557eceb1852bbcc797e97bbdeb8f0",
       "DASHBOARD.md": "70a00ea236b31fa8cde1dcd7a2a48d079d808590",
       "README.md": "c9290220f8d22638e37bdaa973e83071a01cb4c3",
       "SKILL.md": "434d8cdd1119704e6b7f9119d1ca8c172e7e1800",
@@ -272,6 +286,7 @@
     },
     "older": {
       ".instafy-pack.json": [
+        "eb075ca6274872f7f8d13d92be5e1b5f4188076f",
         "36e6300a5eec78f75b0486b5077e7111a39d74a3",
         "0a79db1078d47d59e9592871a655cab73f85ba47"
       ],
@@ -346,6 +361,20 @@
       ],
       "README.md": [
         "97b62b30bcec75ee04ddc146f8fb2fdc991bc550"
+      ]
+    }
+  },
+  "outlook": {
+    "files": {
+      ".instafy-pack.json": "af7471b0c74a3380e5aa5e8d0a0a8ecfe4bfdc0e",
+      "SKILL.md": "9271296031f04230ea7c5987445962873c6dda2a"
+    },
+    "older": {
+      ".instafy-pack.json": [
+        "dafd88f3db47ef9cb4745fe7856a9ec7b58bf126"
+      ],
+      "SKILL.md": [
+        "9c4c7fbd0a4e191092722cb8f6be0b7592ab5841"
       ]
     }
   }

@@ -573,7 +573,7 @@ pub(crate) fn default_final_output_json_schema() -> JsonValue {
                   "task": { "type": ["string", "null"] },
                   "browserLocation": {
                     "type": ["string", "null"], "enum": ["auto", "device", "workspace", null],
-                    "description": "For request_browser, use auto so Studio can resume the correct session or select an available device. Use device or workspace only when the user explicitly distinguishes the physical device from the remote Workspace; browser ownership alone does not choose a location."
+                    "description": "For request_browser, use auto so Studio can resume the correct session or select an available device. Use device for a skill requiring a personal tab. If the person requests a conflicting profile, stop. Otherwise name device or workspace only when the person explicitly distinguishes them."
                   },
                   "continueBuilding": {
                     "type": ["boolean", "null"],

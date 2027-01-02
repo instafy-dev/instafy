@@ -94,7 +94,18 @@ describe("browserRequestUnavailableReason", () => {
       expect(browserRequestUnavailableReason(card, { ...desktop, personalTurnsAllowed: false })).toContain("own AI");
       expect(browserRequestUnavailableReason(card, desktop)).toBeNull();
     }
-    for (const task of ["Open https://mail.google.com.example.org", "Find orders for shop@gmail.com", "Open the inbox"]) {
+    const opaque = { task: "Open the inbox", location: "auto" };
+    const selected = browserRequestFromMessage(card({ ...opaque, selectedSkills: ["unknown", "outlook"] }));
+    expect(browserRequestUnavailableReason(selected!, desktop)).toContain("This device");
+    expect(browserRequestUnavailableReason(browserRequestFromMessage(card({
+      ...opaque, selectedSkills: ["notion"],
+    }))!, desktop)).toBeNull();
+    // An unrelated or unknown skill never overrides the destination or name.
+    for (const task of ["Open https://sub.mail.google.com", "Open Google Mail", "Open https://outlook.live.com", "Check my Outlook inbox"]) {
+      const parsed = browserRequestFromMessage(card({ task, location: "auto", selectedSkills: ["notion", "unknown"] }));
+      expect(browserRequestUnavailableReason(parsed!, desktop)).toContain("This device");
+    }
+    for (const task of ["Open https://mail.google.com.example.org", "Find orders for shop@gmail.com", "Open the inbox", "Look up the weather outlook for next week"]) {
       expect(browserRequestUnavailableReason({ task, location: "auto" }, web)).toBeNull();
     }
   });
@@ -271,6 +282,9 @@ describe("pressedBrowserCardSites", () => {
       continuation("a", "Open https://www.visitlisboa.com and find Belém Tower's opening hours."),
       { id: "o", role: "user", timestamp: 4, content: "Now find how to get there by tram.", metadata: {} },
       continuation("b", "Open https://www.carris.pt/en/ and https://www.visitlisboa.com/en."),
+      continuation("c", "Open https://personal.example", { browserTransport: "desktop-personal" }),
+      continuation("d", "Open https://private.example", { browserPersonalOnly: true }),
+      continuation("e", "Open https://mail.google.com"),
     ], "user-1")).toEqual(["www.carris.pt", "www.visitlisboa.com"]);
   });
 

@@ -4916,7 +4916,7 @@ fn time_reference_contract(job: &LeaseJob) -> String {
 const BROWSER_CHOICE_CONTRACT: &str = "\nInstafy's browser:\n\
 - Open Instafy's browser yourself when a page needs it (`instafy web read` says `needs_browser`, the person wants to see it, or you walk the person through a provider's screens), without asking in chat first except for credentials. Pair the form with `Open <address>` and wait for consent.\n\
 - It opens public web addresses only; its safety policy blocks this space's own addresses (localhost, 127.0.0.1, private addresses, ports here). A site running in this space is shown to people with a private Studio preview card (`instafy preview open`), not this browser.\n\
-- With browser tools on this turn, use them. Without them, emit one `request_browser` action: { type: 'request_browser', task: string, optional browserLocation: 'auto' | 'device' | 'workspace', optional continueBuilding: boolean }. Write `task` as the person's request: what to do on each page it opens, named by its address, from a skill, this chat (the person's message, a page you read or a search result) or the official site of something the person named. A card naming none is refused: search first, then hand over what it found. Never put the person's details, such as an order number or an e-mail address, in it.\n\
+- With browser tools on this turn, use them. Without them, emit one `request_browser` action: { type: 'request_browser', task: string, optional skill: string, optional browserLocation: 'auto' | 'device' | 'workspace', optional continueBuilding: boolean }. If following a plugin, set `skill` to its exact folder name. Write `task` as the person's request: what to do on each page it opens, named by its address, from a skill, this chat (the person's message, a page you read or a search result) or the official site of something the person named. A card naming none is refused: search first, then hand over what it found. Never put the person's details, such as an order number or an e-mail address, in it.\n\
 - `continueBuilding: true` only when you build from what it finds (a page, a map); `task` is then only what to find or check. For a question, its reply is the answer.\n\
 - It changes no approval: the browser's own site and action prompts still apply, as does asking before a purchase, transfer, record-changing submit, message, permission or credential change, private-data download or destructive step.\n\
 - With only this card, `summary` shows unless the person or your earlier replies gave every address it opens: such a card opens by itself, but not on a page `instafy web read` couldn't read. `summary` never says a page opened, or what it shows, before a browser tool saw it, what the browser will submit, send or buy, or that you hand pages to the browser: the card says what happens next.\n\
@@ -13744,7 +13744,7 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
               - { type: 'request_location', optional precision: 'approximate' | 'precise', optional description: string }\n\
               - For connecting this space to incoming events such as new bug reports or GitHub issues, follow `instafy-automations` and emit { type: 'request_automation_setup' } once with no arguments as the only action. This offers owner review of a paused private automation. Incoming events need separate setup. Keep the trigger, eligible reporters, cost, destination and PR permissions separate. This takes precedence over integration setup. Never substitute credentials, installs, imports or scheduled polling. Confirm delivery only from a verified event.\n",
             if offers_browser_card {
-                "- { type: 'request_browser', task: string, optional browserLocation: 'auto' | 'device' | 'workspace', optional continueBuilding: boolean }\n"
+                "- { type: 'request_browser', task: string, optional skill: string, optional browserLocation: 'auto' | 'device' | 'workspace', optional continueBuilding: boolean }\n"
             } else {
                 ""
             },
@@ -21601,7 +21601,12 @@ fn routed_browser_execution(
     continue_building: bool,
     preflight_artifact: JsonValue,
 ) -> Option<JobExecution> {
-    let card = browser_request::BrowserRequest::routed(task, continue_building)?;
+    let card = browser_request::BrowserRequest::routed(task, continue_building)?.with_skills(
+        preflight_artifact["selectedSkills"]
+            .as_array()
+            .into_iter()
+            .flatten(),
+    );
     Some(routed_card_execution(
         "",
         card.message(),
@@ -34757,12 +34762,13 @@ pub(crate) mod tests {
         let question = routed_browser_execution(
             "Open example.com in your browser.",
             false,
-            preflight.clone(),
+            json!({"selectedSkills": ["site-reader", "invalid/id", "private-box"]}),
         )
         .expect("routed card");
         assert_eq!(
             question.final_messages[0].metadata.as_ref().unwrap()["details"]["browserRequest"],
-            json!({"task": "Open example.com in your browser.", "location": "auto", "routed": true})
+            json!({"task": "Open example.com in your browser.", "location": "auto", "routed": true,
+                "selectedSkills": ["site-reader", "private-box"]})
         );
         for task in ["   ".to_string(), "🌍".repeat(4_001)] {
             assert!(routed_browser_execution(&task, false, preflight.clone()).is_none());
@@ -35715,7 +35721,7 @@ pub(crate) mod tests {
         let building = contract(json!({}), None);
         for offer in [
             "- Use `actions` for interactive UI help: secrets, integrations, location, and opening Instafy's browser. Supported actions:\n",
-            "- { type: 'request_browser', task: string, optional browserLocation: 'auto' | 'device' | 'workspace', optional continueBuilding: boolean }\n",
+            "- { type: 'request_browser', task: string, optional skill: string, optional browserLocation: 'auto' | 'device' | 'workspace', optional continueBuilding: boolean }\n",
             "Without them, emit `request_browser`: it is a handoff to Instafy's browser, not evidence that a page was opened or a task completed.\n",
         ] {
             assert!(building.contains(offer), "{offer}");

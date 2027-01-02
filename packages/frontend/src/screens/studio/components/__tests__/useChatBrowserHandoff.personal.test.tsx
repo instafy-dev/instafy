@@ -233,7 +233,11 @@ describe("Personal handoff with the real React browser bridge", () => {
     }
   });
 
-  it("binds Let Octo continue to the sign-in handoff and refuses a card press until it is used", async () => {
+  it("keeps the original private task restricted through the sign-in redirect and dispatch", async () => {
+    value.browserPrivacy = "private";
+    value.recentMessages = [{ id: "p", timestamp: 1, role: "user", content: "Opened the browser", metadata: {
+      prompt_metadata: { browserTransport: "desktop-personal", browserPersonalOnly: true },
+    } }];
     await redirectAfterSignIn();
     let pending!: Promise<boolean>;
     await act(async () => { pending = resultRef.current!.handoff.continuePersonalRun("Continue", "ask"); });
@@ -247,7 +251,12 @@ describe("Personal handoff with the real React browser bridge", () => {
     // The chat shows the button's own words; the turn gets the whole prompt.
     expect(value.onSubmit).toHaveBeenCalledExactlyOnceWith("conversation-1", "Let Octo continue", expect.objectContaining({
       dispatchInput: "Continue",
+      metadata: expect.objectContaining({ browserPersonalOnly: true }),
     }));
+    const dispatch = vi.mocked(value.onSubmit).mock.calls[0]![2]!;
+    expect(dispatch.assertDispatchCurrent!).not.toThrow();
+    await render({ ...value, browserPrivacy: "sharing" });
+    expect(dispatch.assertDispatchCurrent!).toThrow("Stop sharing");
   });
 
   it("keeps refusing a card press after Let Octo continue failed before Desktop took the handoff", async () => {

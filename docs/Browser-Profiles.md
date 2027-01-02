@@ -28,6 +28,12 @@ cannot import either profile.
 
 ## Opening and continuing a browser task from Chat
 
+[Personal browser plugins](Plugins.md#browser-only-guides) require a one-person chat and an
+unshared Desktop tab on this device. Studio checks the selected skills and destination before
+opening a browser and checks privacy again before dispatch. After sign-in, continuing or retrying
+keeps the task private. Retry a device task on that device. Pressing a card in a personal tab
+does not approve its sites for later use in the Workspace browser.
+
 Octo opens Instafy's browser on its own when a page needs it: one that
 `instafy web read` can't read (it needs JavaScript or a sign-in), one the person
 wants to see, or a provider's screens to walk the person through. Any other public

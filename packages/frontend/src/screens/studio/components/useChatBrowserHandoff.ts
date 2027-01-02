@@ -1,12 +1,18 @@
 import { useCallback, useEffect, useRef } from "react";
+import { promptMetadataRecords } from "../../../conversations/promptMetadata";
+import { didSendFailForPromptSentFromThisPage } from "../../../conversations/sentPromptRegistry";
+import type { ChatMessage } from "../types";
 import type { SubmitConversationOptions } from "../../../conversations/useConversation";
 import { cancelAgentJob } from "../../../services/runtimeController/jobs";
 import type { RunRecord } from "../../../types";
 import { continuedSharedBrowserRunId, sharedBrowserTakeoverJob } from "./browserHandoffRouting";
 import type { BrowserSessionPage, BrowserSessionPageTarget } from "./browserSessionPages";
 import { buildSharedBrowserSubmitMetadata, withPersonalBrowserRuntimeExpectations } from "./sharedBrowserSubmitRouting";
-import { BROWSER_AUTO_STARTED_METADATA_KEY, BROWSER_CONTINUES_RUN_METADATA_KEY, macWindowBlockReason, type BrowserGuideGuard } from "./browserRequest";
-import { LET_OCTO_CONTINUE } from "./useBrowserHumanInput";
+import {
+  BROWSER_AUTO_STARTED_METADATA_KEY, BROWSER_CONTINUES_RUN_METADATA_KEY, BROWSER_PERSONAL_ONLY_METADATA_KEY,
+  macWindowBlockReason, needsPrivateBrowser, privateBrowserIssue, type BrowserGuideGuard, type BrowserRequestHost,
+} from "./browserRequest";
+import { BROWSER_HUMAN_INPUT_CONTINUE_PROMPT, LET_OCTO_CONTINUE, isLetOctoContinuePrompt } from "./useBrowserHumanInput";
 import {
   personalBrowserKnownHosts,
   resolvePersonalBrowserApprovalMode,
@@ -62,6 +68,8 @@ type Options = {
    */
   page: (BrowserSessionPageTarget & Partial<Pick<BrowserSessionPage, "openedBy" | "kept">>) | null;
   runs: RunRecord[];
+  recentMessages?: readonly ChatMessage[];
+  browserPrivacy?: BrowserRequestHost["browserPrivacy"];
   /** The sites of the cards the person pressed in this chat: their OK for each one. */
   browserCardSites?: readonly string[];
   personal: ReturnType<typeof usePersonalBrowserBridge>;
@@ -90,6 +98,27 @@ async function keepAgentTabBriefly(keep: (pageId: string) => Promise<unknown>, p
   } finally {
     if (timer !== null) clearTimeout(timer);
   }
+}
+
+function personalTransport(record: Record<string, unknown>) {
+  return (record.browserTransport ?? record.browser_transport) === "desktop-personal";
+}
+
+// The paused run may already be over and sign-in may have redirected the tab.
+// Read this person's last device task, including a task typed in the browser.
+function privatePersonalTask({ recentMessages = [], userId, personal }: Options): boolean {
+  for (let i = recentMessages.length - 1; i >= 0; i--) {
+    const prompt = recentMessages[i];
+    if (prompt.role !== "user" || (prompt.authorId && prompt.authorId !== userId) ||
+        didSendFailForPromptSentFromThisPage(prompt)) continue;
+    const records = promptMetadataRecords(prompt.metadata);
+    if (records.some(record => record[BROWSER_PERSONAL_ONLY_METADATA_KEY] === true)) return true;
+    if (!records.some(personalTransport) || isLetOctoContinuePrompt(prompt)) continue;
+    const dispatched = records.find(record => typeof record.dispatchContent === "string")?.dispatchContent;
+    return needsPrivateBrowser({ task: typeof dispatched === "string" ? dispatched : prompt.content });
+  }
+  // An outstanding sign-in without its task in history stays private.
+  return Boolean(personal.pendingHandoff);
 }
 
 function identity(value: Options) {
@@ -313,8 +342,8 @@ export function useChatBrowserHandoff(options: Options) {
         if (!resumedRuntimeId || !await captured.personal.confirmSignIn(extras.guide.afterSignIn, resumedRuntimeId)) {
           throw new Error("Sign-in needs another check. Continue on the page when ready.");
         }
-        assertDispatchCurrent();
       }
+      if (extras?.assertGuideCurrent || extras?.guide) assertDispatchCurrent();
       const shown = displayOptions(message, extras);
       await captured.onSubmit(captured.conversationId, shown.text, {
         ...continuationAgent(captured.agentHandle, extras),
@@ -344,11 +373,21 @@ export function useChatBrowserHandoff(options: Options) {
   }, [assertCurrent]);
 
   /** Let Octo continue in the browser on this device: the chat shows the button's own words too. */
-  const continuePersonalRun = useCallback(
-    (message: string, approvalMode: PersonalBrowserApprovalMode, metadata?: Record<string, unknown> | null) =>
-      continuePersonal(message, approvalMode, { display: LET_OCTO_CONTINUE, metadata }),
-    [continuePersonal],
-  );
+  const continuePersonalRun = useCallback((
+    message: string, approvalMode: PersonalBrowserApprovalMode, extras?: BrowserContinuationExtras,
+  ) => {
+    const options = { display: LET_OCTO_CONTINUE, ...extras };
+    if (extras?.metadata?.[BROWSER_PERSONAL_ONLY_METADATA_KEY] === true || privatePersonalTask(latest.current)) {
+      options.metadata = { ...extras?.metadata, [BROWSER_PERSONAL_ONLY_METADATA_KEY]: true };
+      options.assertGuideCurrent = () => {
+        extras?.assertGuideCurrent?.();
+        const current = latest.current;
+        const issue = privateBrowserIssue({ task: message, personalBrowserOnly: true }, current.transport, current.browserPrivacy);
+        if (issue) throw new Error(issue);
+      };
+    }
+    return continuePersonal(message, approvalMode, options);
+  }, [continuePersonal]);
 
   /**
    * Try again on a turn that a press of Let Octo continue started: the same
@@ -357,14 +396,19 @@ export function useChatBrowserHandoff(options: Options) {
    * press there does. False, with nothing sent, while the chat's browser is
    * not open.
    */
-  const retryContinue = useCallback(async (message: string, metadata: Record<string, unknown>) => {
+  const retryContinue = useCallback(async (prompt: Pick<ChatMessage, "metadata">, metadata: Record<string, unknown>) => {
     const captured = latest.current;
     if (!captured.open) return false;
-    if (captured.transport !== "personal") return continueSharedRun(message, metadata);
-    return continuePersonalRun(message, resolvePersonalBrowserApprovalMode({
+    const source = promptMetadataRecords(prompt.metadata);
+    const privateOnly = source.some(record => record[BROWSER_PERSONAL_ONLY_METADATA_KEY] === true);
+    if (captured.transport !== "personal") {
+      if (privateOnly || source.some(personalTransport)) throw new Error("Choose This device to retry this browser task.");
+      return continueSharedRun(BROWSER_HUMAN_INPUT_CONTINUE_PROMPT, metadata);
+    }
+    return continuePersonalRun(BROWSER_HUMAN_INPUT_CONTINUE_PROMPT, resolvePersonalBrowserApprovalMode({
       status: captured.personal.status,
       choice: captured.personal.approvalModeChoice ?? null,
-    }), metadata);
+    }), { metadata: privateOnly ? { ...metadata, [BROWSER_PERSONAL_ONLY_METADATA_KEY]: true } : metadata });
   }, [continuePersonalRun, continueSharedRun]);
 
   const startPersonal = useCallback(async (message: string, extras?: BrowserContinuationExtras | null) => {

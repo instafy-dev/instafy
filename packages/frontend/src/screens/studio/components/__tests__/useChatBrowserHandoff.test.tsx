@@ -220,8 +220,9 @@ describe("useChatBrowserHandoff", () => {
       ...base, status: "success", updatedAt: "2026-10-27T10:58:45Z",
       metadata: { ...base.metadata, initiatingUserId: "user-1" },
     };
+    const prompt = { metadata: { browserTransport: "shared" } };
     await render({ ...value, runs: [paused] });
-    await expect(resultRef.current!.retryContinue(BROWSER_HUMAN_INPUT_CONTINUE_PROMPT, { retryOfMessageId: "failure-1" }))
+    await expect(resultRef.current!.retryContinue(prompt, { retryOfMessageId: "failure-1" }))
       .resolves.toBe(true);
     expect(value.onSubmit).toHaveBeenCalledExactlyOnceWith("conversation-1", "Let Octo continue", expect.objectContaining({
       dispatchInput: BROWSER_HUMAN_INPUT_CONTINUE_PROMPT,
@@ -237,9 +238,29 @@ describe("useChatBrowserHandoff", () => {
     // the chat says to open the browser first.
     vi.mocked(value.onSubmit).mockClear();
     await render({ ...value, runs: [paused], open: false });
-    await expect(resultRef.current!.retryContinue(BROWSER_HUMAN_INPUT_CONTINUE_PROMPT, { retryOfMessageId: "failure-1" }))
+    await expect(resultRef.current!.retryContinue(prompt, { retryOfMessageId: "failure-1" }))
       .resolves.toBe(false);
     expect(value.onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("keeps a failed device continuation on that device and a restricted one private after reload", async () => {
+    const value = options();
+    const prompt = { metadata: { prompt_metadata: { browserTransport: "desktop-personal", browserPersonalOnly: true } } };
+    await render(value);
+    await expect(resultRef.current!.retryContinue(prompt, {})).rejects.toThrow("This device");
+    await render({ ...value, transport: "personal", browserPrivacy: "group" });
+    await expect(resultRef.current!.retryContinue(prompt, {})).rejects.toThrow("private chat");
+    expect(value.personal.setAgentControlEnabled).not.toHaveBeenCalled();
+    expect(value.onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("blocks resuming a task typed directly into a device tab now being shared", async () => {
+    const value = options({ transport: "personal", browserPrivacy: "sharing", recentMessages: [
+      { id: "p", timestamp: 1, role: "user", content: "Check Gmail.", metadata: { browserTransport: "desktop-personal" } },
+    ] });
+    await render(value);
+    await expect(resultRef.current!.continuePersonalRun("Continue", "ask")).rejects.toThrow("Stop sharing");
+    expect(value.personal.setAgentControlEnabled).not.toHaveBeenCalled();
   });
 
   it("sends a Let Octo continue again in the browser on this device with the person's own approval choice", async () => {
@@ -254,7 +275,7 @@ describe("useChatBrowserHandoff", () => {
     await render(value);
     let pending!: Promise<boolean>;
     await act(async () => {
-      pending = resultRef.current!.retryContinue(BROWSER_HUMAN_INPUT_CONTINUE_PROMPT, { retryOfMessageId: "failure-1" });
+      pending = resultRef.current!.retryContinue({ metadata: { browserTransport: "desktop-personal" } }, { retryOfMessageId: "failure-1" });
     });
     expect(setAgentControlEnabled).toHaveBeenCalledExactlyOnceWith(true, "ask");
     await render({

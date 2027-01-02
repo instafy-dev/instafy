@@ -4,8 +4,8 @@
     "freefinance": {
       "repo": "instafy-dev/skills",
       "path": "packs/bookkeeping/.agents/skills/freefinance",
-      "commit": "a0ae80af72290c9d21fa37a01a84f945b8516766",
-      "version": "0.2.0",
+      "commit": "0d4bc4369799e579dd2d8e442536879a3edd13fe",
+      "version": "0.2.1",
       "description": "Read your FreeFinance books: bank lines, journals and incoming invoices. For companies in Austria.",
       "license": "MIT",
       "entry": "client.mjs",
@@ -18,44 +18,160 @@
       "writes": [
         "Upload a document to FreeFinance for you to review"
       ],
-      "earlier": []
+      "capabilities": {
+        "api": true,
+        "view": true
+      },
+      "connector": {
+        "name": "FreeFinance",
+        "icon": "freefinance",
+        "category": "finance",
+        "order": 50,
+        "featured": true,
+        "region": "Austria",
+        "keywords": [
+          "bookkeeping",
+          "accounting",
+          "buchhaltung",
+          "invoices",
+          "uva"
+        ],
+        "linkHosts": [
+          "freefinance.at"
+        ]
+      },
+      "earlier": [
+        "a0ae80af72290c9d21fa37a01a84f945b8516766"
+      ]
     },
     "gmail": {
       "repo": "instafy-dev/skills",
       "path": "packs/team/.agents/skills/gmail",
-      "commit": "dc445ac7b45183ecae2ec642385e8e61ae9f471c",
-      "version": "0.1.0",
+      "commit": "0d4bc4369799e579dd2d8e442536879a3edd13fe",
+      "version": "0.1.1",
       "description": "Find and summarize Gmail threads and draft replies in private chat. Uses your Google sign-in in a private browser tab on this device in Instafy Desktop.",
       "license": "MIT",
       "settings": [],
       "writes": [
         "Mark an unread thread as read by opening it"
       ],
-      "earlier": []
+      "capabilities": {
+        "browser": "personal"
+      },
+      "connector": {
+        "name": "Gmail",
+        "icon": "mail",
+        "category": "email",
+        "keywords": [
+          "email",
+          "google mail",
+          "inbox"
+        ],
+        "linkHosts": [
+          "mail.google.com"
+        ],
+        "aliases": [
+          "google mail"
+        ]
+      },
+      "earlier": [
+        "dc445ac7b45183ecae2ec642385e8e61ae9f471c"
+      ]
     },
     "instafy-ar": {
       "repo": "instafy-dev/ar-skill-pack",
       "path": "skills/instafy-ar",
-      "commit": "7423948cdc3f48331c565fa8729518fad2e7b3f5",
-      "version": "0.2.0",
+      "commit": "925109f5ceaa689e791f86ee7946103d6816b192",
+      "version": "0.2.1",
       "description": "Build, measure and change 3D models and view them in your room with a phone.",
       "license": "MIT",
       "entry": "scripts/ar.mjs",
       "settings": [],
       "writes": [],
-      "earlier": []
+      "capabilities": {
+        "view": true
+      },
+      "connector": {
+        "name": "Instafy AR",
+        "icon": "cube-scan",
+        "category": "design",
+        "order": 60,
+        "keywords": [
+          "ar",
+          "augmented reality",
+          "3d",
+          "glb",
+          "usdz",
+          "model",
+          "scan",
+          "measure"
+        ],
+        "offer": {
+          "phrases": [
+            "in augmented reality",
+            "create an ar model"
+          ]
+        }
+      },
+      "earlier": [
+        "7423948cdc3f48331c565fa8729518fad2e7b3f5"
+      ]
     },
     "instafy-spatial": {
       "repo": "instafy-dev/skills",
       "path": "packs/spatial/.agents/skills/instafy-spatial",
-      "commit": "dc445ac7b45183ecae2ec642385e8e61ae9f471c",
-      "version": "0.6.2",
+      "commit": "0d4bc4369799e579dd2d8e442536879a3edd13fe",
+      "version": "0.6.3",
       "description": "Turn scans and 3D models into interactive websites, guided tours or room layouts you can edit in chat.",
       "license": "MIT",
       "entry": "spatial.mjs",
       "settings": [],
       "writes": [],
+      "capabilities": {
+        "view": true
+      },
+      "connector": {
+        "name": "Instafy Spatial",
+        "icon": "cube",
+        "category": "design",
+        "order": 70,
+        "keywords": [
+          "room scan",
+          "gaussian splat",
+          "spz",
+          "ply",
+          "furniture",
+          "layout",
+          "3d",
+          "spark",
+          "guided tour",
+          "exhibit"
+        ],
+        "offer": {
+          "phrases": [
+            "room scan",
+            "scanned room",
+            "scan of my room",
+            "scan of a room",
+            "room i scanned",
+            "scanned my room",
+            "scanned my living room",
+            "scan of my apartment",
+            "scanned my apartment",
+            "gaussian splat",
+            "gaussian splatting",
+            "gaussian ply",
+            "try some furniture",
+            "place furniture in my room"
+          ],
+          "extensions": [
+            "spz",
+            "splat"
+          ]
+        }
+      },
       "earlier": [
+        "dc445ac7b45183ecae2ec642385e8e61ae9f471c",
         "dd13fd28cb998c5d964f580e0e475b44970be9dc",
         "1e231831af8e56c5aa06f6654fe5f39fd9fcda62",
         "fe1b01a663cfacbb4bb766744a28bd9c923879c9",
@@ -67,8 +183,8 @@
     "notion": {
       "repo": "instafy-dev/skills",
       "path": "packs/team/.agents/skills/notion",
-      "commit": "a09e29a8b76b548c56654e6bf7215b073bb9afa7",
-      "version": "0.2.2",
+      "commit": "0d4bc4369799e579dd2d8e442536879a3edd13fe",
+      "version": "0.2.3",
       "description": "Search, read and add to your Notion workspace.",
       "license": "MIT",
       "entry": "notion.mjs",
@@ -79,9 +195,72 @@
         "Add text to a page",
         "Create a page"
       ],
+      "capabilities": {
+        "api": true,
+        "view": true
+      },
+      "connector": {
+        "name": "Notion",
+        "icon": "notion",
+        "category": "docs",
+        "order": 20,
+        "featured": true,
+        "keywords": [
+          "notes",
+          "docs",
+          "wiki",
+          "database"
+        ],
+        "linkHosts": [
+          "notion.so",
+          "notion.com"
+        ]
+      },
       "earlier": [
+        "a09e29a8b76b548c56654e6bf7215b073bb9afa7",
         "de7ce3c368b5fdfe4ab3552590071ffddf6031b6",
         "a0ae80af72290c9d21fa37a01a84f945b8516766"
+      ]
+    },
+    "outlook": {
+      "repo": "instafy-dev/skills",
+      "path": "packs/team/.agents/skills/outlook",
+      "commit": "59220b8f091098fdcedb62b28714757ce52a2a3e",
+      "version": "0.1.1",
+      "description": "Find messages and summarize Outlook search results in a private chat using your signed-in browser on this device in Instafy Desktop.",
+      "license": "MIT",
+      "settings": [],
+      "writes": [],
+      "capabilities": {
+        "browser": "personal"
+      },
+      "connector": {
+        "name": "Outlook Mail",
+        "icon": "mail",
+        "category": "email",
+        "keywords": [
+          "email",
+          "microsoft mail",
+          "inbox",
+          "hotmail"
+        ],
+        "linkHosts": [
+          "outlook.live.com",
+          "outlook.office.com",
+          "outlook.office365.com"
+        ],
+        "aliases": [
+          "microsoft outlook",
+          "my outlook",
+          "outlook inbox",
+          "outlook email",
+          "outlook account",
+          "hotmail",
+          "microsoft mail"
+        ]
+      },
+      "earlier": [
+        "0d4bc4369799e579dd2d8e442536879a3edd13fe"
       ]
     }
   }

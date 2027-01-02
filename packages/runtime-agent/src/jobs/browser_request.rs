@@ -32,6 +32,8 @@ pub(super) const REFUSED_FOR_ITS_TASK: [&str; 2] = [NAMES_NO_PAGE, HOLDS_AN_EMAI
 pub(super) struct BrowserRequest {
     task: String,
     location: &'static str,
+    /// Untrusted hints. Studio may restrict a handoff for a known skill.
+    skills: Vec<String>,
     /// Octo is building something for the person (a page, a map, files) and
     /// continues it from what the browser finds: only such a card hands the
     /// browser's findings back to a building turn (`browser_hand_back.rs`).
@@ -500,7 +502,9 @@ impl BrowserRequest {
             continue_building,
             routed: false,
             waits_for_a_press: false,
-        })
+            skills: Vec::new(),
+        }
+        .with_skills(value.get("skill")))
     }
 
     /// The card for a message the routing step sent straight to the browser:
@@ -517,7 +521,18 @@ impl BrowserRequest {
             continue_building,
             routed: true,
             waits_for_a_press: false,
+            skills: Vec::new(),
         })
+    }
+
+    pub(super) fn with_skills<'a>(mut self, skills: impl IntoIterator<Item = &'a Value>) -> Self {
+        self.skills = skills
+            .into_iter()
+            .filter_map(Value::as_str)
+            .filter(|id| super::plugin_setup::valid_id(id))
+            .map(str::to_owned)
+            .collect();
+        self
     }
 
     /// Names its site's home page in this card's task in place of each address nothing gave the
@@ -613,6 +628,9 @@ impl BrowserRequest {
 
     pub(super) fn message(&self) -> JobMessage {
         let mut request = json!({ "task": self.task, "location": self.location });
+        if !self.skills.is_empty() {
+            request["selectedSkills"] = json!(self.skills);
+        }
         if self.continue_building {
             request["continueBuilding"] = json!(true);
         }
@@ -1190,6 +1208,19 @@ mod tests {
                 .get("runtimeId")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn only_a_canonical_skill_id_accompanies_the_browser_task() {
+        let ids = |skill: &str| {
+            let action = json!({"task": "Open https://example.com", "skill": skill});
+            let card = BrowserRequest::parse(action.as_object().unwrap())
+                .unwrap()
+                .message();
+            card.metadata.unwrap()["details"]["browserRequest"]["selectedSkills"].clone()
+        };
+        assert_eq!(ids("private-box"), json!(["private-box"]));
+        assert_eq!(ids("private/box"), Value::Null);
     }
 
     /// The card says what it is for, not what pressing it does: Studio opens

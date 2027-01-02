@@ -25,7 +25,7 @@ describe("ChatPanel's Try again for a browser turn", () => {
     const retry = chatPanel.slice(start, end);
     expect(retry).toContain("if (!isLetOctoContinuePrompt(promptMessage)) {");
     expect(retry).toContain("return browserRequestState.retryContinuation(promptMessage, retryMetadata);");
-    expect(retry).toContain("browserHandoff.retryContinue(BROWSER_HUMAN_INPUT_CONTINUE_PROMPT, retryMetadata)");
+    expect(retry).toContain("browserHandoff.retryContinue(promptMessage, retryMetadata)");
   });
 
   // Octo's own hand-back shows "Octo continued in the chat" in the person's
