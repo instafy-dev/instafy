@@ -405,6 +405,9 @@ export function useChatComposerLayoutState({
     };
   }, [hasChatDock, rootRef, showComposer, touchLikeInput]);
 
+  // ResizeObserver handles wrapping. Measuring on each character can queue
+  // a state update for every edit before React gets a frame to flush them.
+  const hasGhostSuggestion = Boolean(composerGhostSuggestionRemainder);
   useEffect(() => {
     const overlay = composerOverlayRef.current;
     if (!overlay) {
@@ -429,11 +432,10 @@ export function useChatComposerLayoutState({
     activeConversationId,
     browserSessionOpen,
     chatSendQueueExpanded,
-    composerGhostSuggestionRemainder,
+    hasGhostSuggestion,
     composerOverlayRef,
     editingQueuedItemActive,
     imageAttachmentCount,
-    inputValue,
     nativeKeyboardOpen,
     queuedSummaryItemCount,
   ]);

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, useLayoutEffect, useRef } from "react";
+import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useChatComposerLayoutState } from "../useChatComposerLayoutState";
@@ -23,7 +24,13 @@ let overlayTop = 1074;
 let translateY = 0;
 let inputFocused = false;
 
-function Harness({ mountScroller, stacked = false, draft = "" }: { mountScroller: boolean; stacked?: boolean; draft?: string }) {
+function Harness({ mountScroller, stacked = false, draft = "", touchLikeInput = false, suggestion = null }: {
+  mountScroller: boolean;
+  stacked?: boolean;
+  draft?: string;
+  touchLikeInput?: boolean;
+  suggestion?: string | null;
+}) {
   const composerOverlayRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -37,7 +44,7 @@ function Harness({ mountScroller, stacked = false, draft = "" }: { mountScroller
     browserSessionOpen: false,
     chatSendQueueExpanded: false,
     compactBrowserViewport: false,
-    composerGhostSuggestionRemainder: null,
+    composerGhostSuggestionRemainder: suggestion,
     composerOverlayRef,
     editingQueuedItemActive: false,
     hasMoreHistory: false,
@@ -59,7 +66,7 @@ function Harness({ mountScroller, stacked = false, draft = "" }: { mountScroller
     sendingAttachment: false,
     shouldAutoScrollRef: flag,
     totalQueuedCount: 0,
-    touchLikeInput: false,
+    touchLikeInput,
     voiceHoldActive: false,
     voiceInputListening: false,
   });
@@ -156,6 +163,21 @@ describe("transcript padding under the composer", () => {
     await act(async () => root.render(<Harness mountScroller />));
     // The first paint must already clear the composer, before any animation frame.
     // 1132 - 1074 = 58px of composer over the scroller, plus 12px of air.
+    expect(reported).toBe("70px");
+  });
+
+  it.each([false, true])("handles rapid touch edits before the next frame (autocomplete %s)", async complete => {
+    inputFocused = true;
+    await act(async () => root.render(<Harness mountScroller touchLikeInput />));
+    const draft = "A draft that wraps. ".repeat(6);
+    await act(async () => {
+      for (let i = 1; i <= draft.length; i++) {
+        const suggestion = complete ? draft.slice(i) : null;
+        flushSync(() => root.render(
+          <Harness mountScroller touchLikeInput draft={draft.slice(0, i)} suggestion={suggestion} />
+        ));
+      }
+    });
     expect(reported).toBe("70px");
   });
 
