@@ -80,6 +80,31 @@ fn runtime_context_identifies_the_agent_that_asked_on_a_follow_up() {
 }
 
 #[test]
+fn the_agent_knows_when_an_offer_would_be_private() {
+    let restored = json!({ "defaultThreadId": "thread", "historyReplayRequired": false });
+    for state in [None, Some(&restored)] {
+        for (visibility, kind) in [
+            ("private", "private"),
+            ("public", "shared"),
+            ("team", "shared"),
+        ] {
+            let job = chat_turn(json!({"conversationVisibility":visibility}));
+            assert!(
+                prompt_of(&job, state)
+                    .0
+                    .contains(&format!("- This is a {kind} chat."))
+            );
+        }
+        let unknown = chat_turn(json!({"conversationVisibility":"private\nextra"}));
+        assert!(
+            !prompt_of(&unknown, state)
+                .0
+                .contains("This is a private chat.")
+        );
+    }
+}
+
+#[test]
 fn only_a_quiet_scheduled_check_can_suppress_the_evidence_summary() {
     let restored = json!({ "defaultThreadId": "thread", "historyReplayRequired": false });
     let mut quiet = scheduled_run();
@@ -100,6 +125,10 @@ fn only_a_quiet_scheduled_check_can_suppress_the_evidence_summary() {
             json!({}),
         ] {
             let (prompt, _) = prompt_of(&chat_turn(metadata.clone()), state);
+            assert_eq!(
+                prompt.contains("Monitoring alone does not authorize edits"),
+                metadata == quiet
+            );
             assert_eq!(
                 prompt.contains("return exactly NO_RESPONSE (in `summary` for JSON"),
                 metadata == quiet

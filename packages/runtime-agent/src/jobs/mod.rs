@@ -189,7 +189,7 @@ const COLLABORATION_SKILL_ROUTING_MAX_CHARS: usize = 1_400;
 /// shipped one, with little to spare, so a rule added there takes one out. A space's longer copy
 /// is cut here and marked. It is counted as the step reads the section
 /// ([`browser_routing_section_for_search_state`]).
-const BROWSER_SKILL_ROUTING_MAX_CHARS: usize = 2_273;
+const BROWSER_SKILL_ROUTING_MAX_CHARS: usize = 2_460;
 /// What the routing step reads above the browser skill's routing section when Octo's turn for the
 /// message can search the web: the job's grant lets that turn use the AI's own web search
 /// (`job_proxy_auth`), which the routing step itself never does. It comes above the section, so
@@ -13014,6 +13014,13 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
             let _ = writeln!(runtime_section, "- Current agent: @{handle}");
         }
         let _ = writeln!(runtime_section, "- Conversation ID: {conversation_id}");
+        // The automation skill can only offer a private check in a private chat.
+        // Never insert arbitrary client-supplied text into this section.
+        match job.payload["metadata"]["conversationVisibility"].as_str() {
+            Some("private") => runtime_section.push_str("- This is a private chat.\n"),
+            Some("public" | "team") => runtime_section.push_str("- This is a shared chat.\n"),
+            _ => {}
+        }
         let _ = writeln!(runtime_section, "- Run ID: {run_id}");
         append_prompt_section(
             &mut prompt,
@@ -14139,7 +14146,7 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
                 &mut prompt,
                 &mut prompt_section_metrics,
                 "quietAutomation",
-                "\nEvery visible answer sends a notification. Report findings that meet the requested condition, errors, incomplete checks and changes you made. If the check succeeded with nothing to report, return exactly NO_RESPONSE (in `summary` for JSON, with empty files and actions). This replaces the usual evidence summary. An all-clear or confirmation that nothing matched would notify the person.\n",
+                "\nEvery visible answer sends a notification. Use current evidence. For web pages use `instafy web read --fresh`. Monitoring alone does not authorize edits, including tracking files. Use the source and prior reports for comparisons. If the condition is false now, missing earlier values alone do not require a report. Report findings that meet the requested condition, errors, incomplete checks and changes you made. If the check succeeded with nothing to report, return exactly NO_RESPONSE (in `summary` for JSON, with empty files and actions). This replaces the usual evidence summary. An all-clear or confirmation that nothing matched would notify the person.\n",
             );
         }
 

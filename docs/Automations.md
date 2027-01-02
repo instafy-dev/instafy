@@ -12,13 +12,19 @@ from it. For example, “Check the shared plan every weekday at 9 and let me kno
 when a new decision needs me.” With a clear request, time and accessible source, the
 agent can set it up directly. The shared automation skill uses the current space,
 the agent in the chat and private delivery for findings. It checks for an existing
-schedule first.
+schedule first. If an agent omits the selection while setting up a private, quiet
+recurring check, the controller uses that agent’s saved profile. An explicit agent
+selection takes precedence.
 
-If you describe repeatedly checking a changing source in a private chat, the agent
-may offer to watch it. If timing is open, the skill suggests checking after the source updates, or daily
-if that’s unknown. In a chat with [choice buttons](Chat-Activity.md#a-question-with-buttons),
-one press sends your answer to the same agent. Otherwise you can reply in words.
-The offer itself creates no schedule. Declining leaves existing schedules alone.
+In a private chat, the agent can offer to watch for a change that would unblock a
+specific next step, even the first time you bring it up. It can also offer when you
+describe checking something repeatedly. A standalone status question or an already
+resolved issue should get a direct answer. If timing is open, the agent suggests
+checking after the source updates, or daily if that’s unknown.
+
+With [choice buttons](Chat-Activity.md#a-question-with-buttons), one press sends
+your answer to the same agent. Otherwise you can reply in words. The offer itself
+creates no schedule. Declining leaves existing schedules alone.
 The agent uses the conversation to avoid asking again. This preference lasts only
 as long as that context is available.
 
@@ -29,7 +35,28 @@ the time zone even when Advanced is closed. Findings and replies share a private
 automation chat. Pause, edit or delete the schedule in Automations. Pausing allows a
 run in progress to finish.
 
-Give the automation a source it can access without the original chat. Scheduled work
+### Waiting for one change
+
+For example, “We're waiting on the venue's confirmation in the shared booking log
+before we can send invitations.” The agent should read the log, offer to check again
+and explain when it will stop. On acceptance it saves the source, the current state
+and what would count as confirmation. A successful check with no confirmation stays
+quiet. A tentative reply leaves the schedule active. A verified match triggers a
+private report and pauses the schedule. The history remains available and you can
+resume the schedule in Automations.
+
+The agent judges whether the condition is met. An access error should be reported
+and leave the schedule running. Give the automation a source it can read without the
+original chat or your help signing in. A watch doesn't connect an inbox or grant
+access to a site. For web pages the skill asks the agent to read the current page with
+`instafy web read --fresh` on each check. Each check uses one prompt. The fastest repeat
+is hourly. For changes between checks, use a source with dated history. A snapshot of
+the latest value can miss a change that has already reversed.
+
+For a finite wait, enable **Pause after a confirmed match** under **Advanced** or add
+`--stop-when-resolved` to a private, recurring, quiet prompt with one agent. Leave it
+off for ongoing monitoring, such as a weekly check for new decisions. Agents running
+on the local Claude Code engine cannot pause checks automatically. Scheduled work
 uses normal tool permissions. State any permitted actions explicitly. Quiet delivery
 by itself does not restrict tool use.
 
@@ -49,10 +76,10 @@ Friday. The agent cannot add runs using this permission. Each actual run consume
 prompt even if it stays quiet. Set the limit to zero to restore the next regular slot,
 including when the agent has already chosen a later check.
 
-Only a direct request from the owner can create or manage a schedule with skipping
-enabled. To change the skip limit
-after creation, use the editor or the CLI signed in as the owner. An automated run or
-a delegated agent cannot reschedule, pause, delete or manually launch that check.
+Only the owner can opt into automatic pausing or skipping. To change these settings
+after creation, use the editor or the CLI signed in as the owner. A run may request
+only the outcome the owner authorized for its own check. It cannot edit or delete
+the schedule directly.
 
 This uses existing prompt automations and the automation skill. It does not grant
 access to another account, space or chat. For check-ins across connected spaces, use
@@ -61,14 +88,24 @@ continues to have its own evidence rules and fixed cadence.
 
 ### How the controller applies the choice
 
-Apply `20270101205400_automation_deferral.sql` before updating the controller. Older
-schedules keep a zero limit. The create and update endpoints accept `maxSkippedRuns`
-on eligible schedules. Newly selecting a single named agent uses
+Apply `20270101205400_automation_deferral.sql` and
+`20270102090100_automation_resolution.sql` before updating the controller. The
+create and update endpoints accept `maxSkippedRuns` and `stopWhenResolved` on
+eligible schedules. Existing schedules keep their timing and default to continuing.
+Selecting a single named agent uses
 `metadata.agentSelection.active` and binds the owner’s saved agent. A deleted or renamed
 profile stops the launch before a different agent can take its place. Existing schedules
 without a binding retain their previous selection behavior.
 
-On a scheduled run, the controller supplies a bounded list of future checks computed
+An opted-in scheduled run can end the wait only through its final report. The
+agent puts `WAIT_RESOLVED` on a line by itself before the evidence. The controller
+removes this line before storing the reply. The same transaction saves the report,
+pauses the schedule and clears its next run. The scheduler waits for an in-progress
+check before starting another. Manual runs, questions with buttons, failed turns,
+silent replies and expired leases cannot resolve the wait. Edits and newer launches
+invalidate the original run’s permission to pause.
+
+For skipping, the controller supplies a bounded list of future checks computed
 from the saved calendar. An agent with the scoped Instafy CLI can request
 `instafy automations defer --skip 1 --json` using one of these later positions.
 `POST /automations/current/defer` accepts only `{"skip":1}` with the chosen count and

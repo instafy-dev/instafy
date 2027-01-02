@@ -438,6 +438,7 @@ const LEGACY_AUTOMATIONS_SHA256: &[&str] = &[
     // Before incoming events had a separate owner setup flow.
     "2668da7ef3b4c688bd5780f7f9af1a178aad59b9746daf43d0823eea963ab262", // v7
     "0a8b9af847f7fbb2b301f97910ce4420024176fd0d2bf2ab08e30ff880926fe0", // v8
+    "3ddea65a56bf6204f64fca538d9058f8918ea413ebacc7d36142525a1c01a88f", // v9
 ];
 const PERSISTENT_CONTEXTS_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -813,6 +814,8 @@ const LEGACY_BROWSER_AUTOMATION_SHA256: &[&str] = &[
     // written briefly.
     "2a72c18d9ce8526aa13491e8fc6f3c3043eecd0b50355ada7541908a0d12b55d", // v50
     "bcd627f5ed2fa27f693b3b46b00761febdf5a21e6f8f0b063327398bb47f9dd3", // Before opt-in browser help for credentials.
+    // Before distinguishing ongoing checks from interactive browsing.
+    "5e400385fc74efeff19de70566d0cf66aa388b52b4f22b7beac9217bfad8386c",
 ];
 /// What a turn with a shell reads of the browser skill only when it needs it: how to write a
 /// learned block for a site and the cues a run reports for one, the owner-local `observe` tool,
@@ -5035,6 +5038,10 @@ mod tests {
             "I keep checking the board to see if a place opens up.",
             "Notify me when the status changes.",
             "Let me know if the deadline ever changes.",
+            "The reservation is blocked on the final inspection.",
+            "We are waiting for confirmation before we can ship.",
+            "We are waiting on a decision about the lease.",
+            "Every weekday let me know when a new class opens.",
         ] {
             let snapshot = super::super::format_project_memory_snapshot(workspace.path(), request)
                 .expect("reminder memory snapshot");
@@ -5087,6 +5094,7 @@ mod tests {
             "mark the recommended option on the pricing page",
             "add three buttons to my page",
             "why does the buy button not work?",
+            "Please fix this as soon as possible.",
         ] {
             let snapshot = super::super::format_project_memory_snapshot(workspace.path(), request)
                 .expect("memory snapshot");
@@ -5138,6 +5146,10 @@ mod tests {
             "A decline changes nothing",
             "--agent <handle>",
             "--max-skipped-runs N",
+            "--stop-when-resolved",
+            "even if they didn't ask for monitoring",
+            "instafy web read --fresh",
+            "For ongoing alerts leave that flag off",
             "Unless it is a space review, also say that each result appears in the automation's own chat",
         ] {
             assert!(flat.contains(needle), "{needle}");

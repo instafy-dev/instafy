@@ -984,10 +984,10 @@ describe("automation activity and thread navigation", () => {
 
   const quietSchedule = {
     ...privateTask, scheduleKind: "hourly", intervalHours: 1, silentWhenNothingToReport: true,
-    maxSkippedRuns: 2, metadata: { agentSelection: { active: ["reviewer"] }, untouched: true },
+    maxSkippedRuns: 2, stopWhenResolved: true, metadata: { agentSelection: { active: ["reviewer"] }, untouched: true },
   };
 
-  it("uses the chosen agent and allows bounded skips only after enabling quiet delivery", async () => {
+  it("can pause after resolution and skip quiet checks independently for the chosen agent", async () => {
     mocks.create.mockResolvedValue(quietSchedule);
     await render();
     await press("automations-create-button");
@@ -998,12 +998,17 @@ describe("automation activity and thread navigation", () => {
     await vi.waitFor(() => expect(byTestId("automation-interval-hint")).not.toBeNull());
     expect(mocks.agents).toHaveBeenCalledWith({ projectId: "project-a" });
     expect(byTestId("automation-max-skipped-runs")).toBeNull();
+    expect(byTestId("automation-stop-when-resolved")).toBeNull();
     await press("automation-silent-when-nothing-to-report-toggle");
     const advanced = byTestId<HTMLDetailsElement>("automation-advanced")!;
     expect(advanced.open).toBe(false);
     expect(advanced.contains(byTestId("automation-max-skipped-runs"))).toBe(true);
     await press("automation-advanced-toggle");
     expect(readSelectValue(byTestId("automation-max-skipped-runs"))).toBe("0");
+    const pause = byTestId<HTMLInputElement>("automation-stop-when-resolved")!;
+    expect(advanced.contains(pause)).toBe(true);
+    expect(pause.checked).toBe(false);
+    await press("automation-stop-when-resolved");
     await chooseSelectValue(byTestId("automation-max-skipped-runs"), "2");
     expect(byTestId("automation-interval-hint")?.textContent).toContain("Up to 24 runs a day");
     await chooseSelectValue(byTestId("automation-agent"), "reviewer");
@@ -1011,12 +1016,12 @@ describe("automation activity and thread navigation", () => {
     expect(mocks.create).not.toHaveBeenCalled();
     await press("automation-save-button");
     expect(mocks.create.mock.calls[0][0]).toMatchObject({
-      maxSkippedRuns: 2, silentWhenNothingToReport: true, metadata: { agentSelection: { active: ["reviewer"] } },
+      maxSkippedRuns: 2, stopWhenResolved: true, silentWhenNothingToReport: true, metadata: { agentSelection: { active: ["reviewer"] } },
     });
     expect(mocks.showStatus).toHaveBeenLastCalledWith("Automation saved.", "success", 2500);
   });
 
-  it("clears skip permission for an agent without CLI access", async () => {
+  it("clears schedule permissions for an agent without CLI access", async () => {
     mocks.agents.mockResolvedValue({ success: true, agents: [octo, { ...reviewer, provider: "claude-code" }] });
     await render();
     await press("automations-create-button");
@@ -1024,19 +1029,22 @@ describe("automation activity and thread navigation", () => {
     await vi.waitFor(() => expect(byTestId("automation-max-skipped-runs")).not.toBeNull());
     await press("automation-advanced-toggle");
     await chooseSelectValue(byTestId("automation-max-skipped-runs"), "3");
+    await press("automation-stop-when-resolved");
     await chooseSelectValue(byTestId("automation-agent"), "reviewer");
     expect(byTestId("automation-max-skipped-runs")).toBeNull();
+    expect(byTestId("automation-stop-when-resolved")).toBeNull();
     await chooseSelectValue(byTestId("automation-agent"), "");
+    expect(byTestId<HTMLInputElement>("automation-stop-when-resolved")!.checked).toBe(false);
     expect(readSelectValue(byTestId("automation-max-skipped-runs"))).toBe("0");
   });
 
   it.each([
     { success: false, agents: [] },
     { success: true, agents: [octo, { ...reviewer, provider: "claude-code" }] },
-  ])("lets the owner revoke skips when the agent is unavailable or lacks CLI access %#", async (profiles) => {
+  ])("lets the owner revoke schedule permissions when the agent is unavailable or lacks CLI access %#", async (profiles) => {
     mocks.agents.mockResolvedValue(profiles);
     mocks.list.mockResolvedValue([quietSchedule]);
-    mocks.update.mockResolvedValue({ ...quietSchedule, maxSkippedRuns: 0 });
+    mocks.update.mockResolvedValue({ ...quietSchedule, maxSkippedRuns: 0, stopWhenResolved: false });
     await render();
     await choose("Edit");
     await vi.waitFor(() => expect(queryClient.isFetching()).toBe(0));
@@ -1045,13 +1053,17 @@ describe("automation activity and thread navigation", () => {
     const choices = document.querySelectorAll<HTMLElement>('[role="option"]:not([aria-disabled="true"])');
     expect([...choices].map((choice) => choice.dataset.value)).toEqual(["0"]);
     await act(async () => choices[0]!.click());
+    const pause = byTestId<HTMLInputElement>("automation-stop-when-resolved")!;
+    expect(pause.checked).toBe(true);
+    await press("automation-stop-when-resolved");
+    expect(pause.disabled).toBe(true);
     await press("automation-save-button");
-    expect(mocks.update.mock.calls[0][0]).toMatchObject({ maxSkippedRuns: 0, silentWhenNothingToReport: true });
+    expect(mocks.update.mock.calls[0][0]).toMatchObject({ maxSkippedRuns: 0, stopWhenResolved: false, silentWhenNothingToReport: true });
   });
 
-  it("keeps the saved agent and skip setting untouched on a rename, and resets skips when quiet is cleared", async () => {
+  it("leaves schedule permissions untouched on a rename and resets both when quiet is cleared", async () => {
     mocks.list.mockResolvedValue([{ ...quietSchedule, metadata: { agentSelection: { mentions: ["reviewer"], active: ["octo"] } } }]);
-    mocks.update.mockResolvedValue({ ...quietSchedule, maxSkippedRuns: 0 });
+    mocks.update.mockResolvedValue({ ...quietSchedule, maxSkippedRuns: 0, stopWhenResolved: false });
     await render();
     await choose("Edit");
     expect(document.body.textContent).toContain("@reviewer");
@@ -1061,11 +1073,13 @@ describe("automation activity and thread navigation", () => {
     await press("automation-save-button");
     expect(mocks.update.mock.calls[0][0].metadata).toBeUndefined();
     expect(mocks.update.mock.calls[0][0].maxSkippedRuns).toBeUndefined();
+    expect(mocks.update.mock.calls[0][0].stopWhenResolved).toBeUndefined();
     await choose("Edit");
     await press("automation-silent-when-nothing-to-report-toggle");
     expect(byTestId("automation-max-skipped-runs")).toBeNull();
+    expect(byTestId("automation-stop-when-resolved")).toBeNull();
     await press("automation-save-button");
-    expect(mocks.update.mock.calls[1][0]).toMatchObject({ maxSkippedRuns: 0, silentWhenNothingToReport: false });
+    expect(mocks.update.mock.calls[1][0]).toMatchObject({ maxSkippedRuns: 0, stopWhenResolved: false, silentWhenNothingToReport: false });
   });
 
   it.each([
@@ -1078,8 +1092,36 @@ describe("automation activity and thread navigation", () => {
       await choose("Edit");
       await vi.waitFor(() => expect(queryClient.isFetching()).toBe(0));
       expect(byTestId("automation-max-skipped-runs")).toBeNull();
+      expect(byTestId("automation-stop-when-resolved")).toBeNull();
     },
   );
+
+  it("exposes a saved stop without skips and clears it on a switch to once", async () => {
+    mocks.list.mockResolvedValue([{ ...quietSchedule, maxSkippedRuns: 0 }]);
+    await render();
+    await choose("Edit");
+    expect(byTestId<HTMLDetailsElement>("automation-advanced")?.open).toBe(true);
+    expect(byTestId<HTMLInputElement>("automation-stop-when-resolved")!.checked).toBe(true);
+    await chooseSchedule("once");
+    expect(byTestId("automation-stop-when-resolved")).toBeNull();
+    await chooseSchedule("weekly");
+    expect(byTestId<HTMLInputElement>("automation-stop-when-resolved")!.checked).toBe(false);
+  });
+
+  it("warns when a controller ignores the chosen stop condition", async () => {
+    mocks.list.mockResolvedValue([{ ...quietSchedule, maxSkippedRuns: 0, stopWhenResolved: false }]);
+    mocks.update.mockResolvedValue({ ...privateTask, silentWhenNothingToReport: true });
+    await render();
+    await choose("Edit");
+    await press("automation-advanced-toggle");
+    await vi.waitFor(() => expect(byTestId("automation-stop-when-resolved")).not.toBeNull());
+    await press("automation-stop-when-resolved");
+    await press("automation-save-button");
+    expect(mocks.update.mock.calls[0][0].stopWhenResolved).toBe(true);
+    expect(mocks.update.mock.calls[0][0].maxSkippedRuns).toBeUndefined();
+    expect(mocks.showStatus).toHaveBeenLastCalledWith(expect.stringMatching(/pause/i), "warning", expect.any(Number));
+    expect(byTestId("automation-save-button")).toBeNull();
+  });
 
   it("warns when a controller ignores the chosen skip limit and closes the saved creation", async () => {
     mocks.create.mockResolvedValue({ ...privateTask, scheduleKind: "weekly", silentWhenNothingToReport: true });
@@ -1238,6 +1280,44 @@ describe("automation activity and thread navigation", () => {
     mocks.runs = { [completedRun.id]: { ...completedRun, status: "failed" } };
     await render({ expectedStatus: "Turn failed" });
     expect(status()).toContain("Turn failed");
+  });
+
+  it("refreshes the saved schedule once when a live check finishes, then offers Resume", async () => {
+    const active = { ...quietSchedule, status: "active", maxSkippedRuns: 0 };
+    mocks.list.mockResolvedValueOnce([active]).mockResolvedValue([{ ...active, status: "paused" }]);
+    mocks.runs = { [completedRun.id]: { ...completedRun, status: "in_progress" } };
+    await render({ expectedStatus: "Turn running" });
+    expect(mocks.list).toHaveBeenCalledOnce();
+    mocks.runs = { [completedRun.id]: { ...completedRun, lastMessage: "The decision is in." } };
+    await render({ expectedStatus: "Turn completed" });
+    await vi.waitFor(() => expect(container.textContent).toContain("Schedule paused"));
+    expect((await openMenu()).some(item => item.textContent === "Resume")).toBe(true);
+    expect(mocks.list).toHaveBeenCalledTimes(2);
+  });
+
+  it("reconciles a check that completed between reading the schedule and its first history", async () => {
+    const active = { ...quietSchedule, status: "active", maxSkippedRuns: 0 };
+    mocks.list.mockResolvedValueOnce([active]).mockResolvedValue([{ ...active, status: "paused" }]);
+    mocks.fetchRuns.mockResolvedValue(fetchedRuns([completedRun]));
+    await render({ expectedStatus: "Turn completed" });
+    await vi.waitFor(() => expect(container.textContent).toContain("Schedule paused"));
+    expect(mocks.list).toHaveBeenCalledTimes(2);
+    expect(mocks.fetchRuns).toHaveBeenCalledOnce();
+  });
+
+  it("ignores older completions and reconciles each new check at most once if still active", async () => {
+    const active = { ...quietSchedule, status: "active", updatedAt: "2026-09-08T10:06:00Z" };
+    mocks.list.mockResolvedValue([active]);
+    mocks.fetchRuns.mockResolvedValue(fetchedRuns([completedRun]));
+    await render({ expectedStatus: "Turn completed" });
+    expect(mocks.list).toHaveBeenCalledOnce();
+    const next = { ...completedRun, id: "run-b", createdAt: "2026-09-08T11:00:00Z", updatedAt: "2026-09-08T11:05:00Z" };
+    mocks.fetchRuns.mockResolvedValue(fetchedRuns([next, completedRun]));
+    await act(async () => { await queryClient.refetchQueries({ queryKey: ["automation-recent-runs"] }); });
+    await vi.waitFor(() => expect(mocks.list).toHaveBeenCalledTimes(2));
+    mocks.runs = { [next.id]: next };
+    await render({ expectedStatus: "Turn completed" });
+    expect(mocks.list).toHaveBeenCalledTimes(2);
   });
 
   it("loads recent outcomes on the first visit with one bounded request shared by all rows", async () => {
