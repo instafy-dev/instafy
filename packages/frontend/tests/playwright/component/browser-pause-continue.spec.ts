@@ -43,12 +43,14 @@ for (const viewport of [{ width: 1024, height: 768 }, { width: 375, height: 812 
       await expect(button).toHaveCount(1);
       await expect(button).toHaveText("Let Octo continue");
       await expect(page.getByRole("dialog")).toHaveCount(0);
-      // In the row under the toolbar, beside what a sign-in leaves behind.
+      // In the footer, beside what a sign-in leaves behind.
       const row = page.getByTestId("browser-human-input-row");
       await expect(row.getByTestId("browser-human-input-continue")).toBeVisible();
-      await expect(row).toContainText("This space's browser keeps you signed in for its chats until you clear it.");
+      await expect(row).toContainText("Chats here share this sign-in until cleared.");
       const box = (await button.boundingBox())!;
-      expect(box.x).toBeGreaterThanOrEqual(0);
+      const stage = (await page.getByTestId("browser-session-viewport").boundingBox())!;
+      expect(box.y).toBeGreaterThanOrEqual(stage.y + stage.height - 1);
+      expect(box.x + box.width).toBeGreaterThan(stage.x + stage.width * 0.8);
       expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
       expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

@@ -41,6 +41,8 @@ pub(crate) struct ActiveJobLease {
 #[derive(Clone, Debug)]
 pub(crate) struct ActiveJobAuthorization {
     pub(crate) space_review: bool,
+    pub(crate) adaptive_automation: bool,
+    pub(crate) current_agent: Option<(Uuid, String)>,
     pub(crate) job_id: Uuid,
     pub(crate) project_id: Uuid,
     pub(crate) subject_user_id: Uuid,
@@ -362,10 +364,11 @@ pub(crate) async fn authorize_active_job(
 
     let payload: JsonValue = row.get("payload");
     let space_review = crate::space_connections::is_review(&payload);
+    let adaptive_automation = crate::automations::deferral::adaptive(&payload);
     // Both the run and the runtime can survive a retry. The old token must
     // not be able to check spaces or submit findings on the next attempt.
     let attempt: i32 = row.get("lease_attempts");
-    if space_review
+    if (space_review || adaptive_automation)
         && attempt > 1
         && !claims
             .scopes
@@ -432,6 +435,12 @@ pub(crate) async fn authorize_active_job(
         .and_then(|value| serde_json::from_value(value.clone()).ok());
     Ok(ActiveJobAuthorization {
         space_review,
+        adaptive_automation,
+        current_agent: payload_uuid(&payload["metadata"]["agent"], "id").zip(
+            payload["metadata"]["agent"]["handle"]
+                .as_str()
+                .and_then(crate::dispatch::normalize_agent_handle),
+        ),
         current_placement,
         job_id: row.get("id"),
         runtime_id,
@@ -525,6 +534,8 @@ mod tests {
     ) -> ActiveJobAuthorization {
         ActiveJobAuthorization {
             space_review: false,
+            adaptive_automation: false,
+            current_agent: None,
             job_id: Uuid::new_v4(),
             runtime_id: Uuid::new_v4(),
             lease_attempt: 1,

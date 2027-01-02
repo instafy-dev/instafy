@@ -47,8 +47,8 @@ let active: ProductNotification[];
 let retained: ProductNotification[];
 let foreground: boolean;
 let root: Root;
-function Harness() {
-  const { page } = useNotificationCenter({ userId: A, accessToken: "a", navigate: mocks.navigate });
+function Harness({ navigate = mocks.navigate }: { navigate?: typeof mocks.navigate }) {
+  const { page } = useNotificationCenter({ userId: A, accessToken: "a", navigate });
   return <div>{page.items.map(item => item.id).join(",")}</div>;
 }
 async function mount() {
@@ -94,6 +94,33 @@ afterEach(async () => {
 });
 
 describe("Desktop background notification polling", () => {
+  it("keeps polling other logins while the active chat changes", async () => {
+    await mount();
+    for (let second = 10; second <= 60; second += 10) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      await act(async () => root.render(<Harness navigate={vi.fn()} />));
+      if (second === 30) {
+        expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ accountId: B, eventId: B }));
+        retained = [];
+      }
+    }
+    expect(mocks.getSession).toHaveBeenCalledTimes(2);
+    expect(mocks.notify).toHaveBeenCalledOnce();
+  });
+
+  it("opens a queued alert with the latest navigation callback", async () => {
+    foreground = true;
+    await mount();
+    active = [reply(A)];
+    await act(async () => { window.dispatchEvent(new Event("instafy:notification-received")); });
+    const action = mocks.show.mock.calls[0][3].onAction;
+    const navigate = vi.fn();
+    await act(async () => root.render(<Harness navigate={navigate} />));
+    await act(async () => action());
+    expect(navigate).toHaveBeenCalledWith(reply(A).url, "reply");
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
   it("uses each login's event, device preference, receipt and credential without mixing Home feeds", async () => {
     await mount();
     active = [reply(A)];

@@ -359,6 +359,30 @@ describe("automation controller client", () => {
     ]);
   });
 
+  it("preserves quiet check settings, including explicit reset and absent legacy fields", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json(automationPayload({ maxSkippedRuns: 7, stopWhenResolved: true })))
+      .mockResolvedValueOnce(Response.json(automationPayload({ maxSkippedRuns: 0, stopWhenResolved: false })))
+      .mockResolvedValueOnce(okAutomationResponse());
+    vi.stubGlobal("fetch", fetchMock);
+    const metadata = { agentSelection: { active: ["reviewer"] } };
+    const created = await createProjectAutomationInController({
+      projectId: PROJECT_ID, name: "Check changes", promptText: "Review changes", scheduleKind: "weekly",
+      silentWhenNothingToReport: true, maxSkippedRuns: 7, stopWhenResolved: true, metadata,
+    });
+    expect(created?.maxSkippedRuns).toBe(7);
+    expect(created?.stopWhenResolved).toBe(true);
+    expect(requestBody(fetchMock, 0)).toMatchObject({ metadata, maxSkippedRuns: 7, stopWhenResolved: true });
+    const updated = await updateAutomationInController({ automationId: AUTOMATION_ID, maxSkippedRuns: 0, stopWhenResolved: false });
+    expect(updated?.maxSkippedRuns).toBe(0);
+    expect(updated?.stopWhenResolved).toBe(false);
+    expect(requestBody(fetchMock, 1)).toEqual({ maxSkippedRuns: 0, stopWhenResolved: false });
+    const legacy = await updateAutomationInController({ automationId: AUTOMATION_ID, name: "New name" });
+    expect(legacy?.maxSkippedRuns).toBeUndefined();
+    expect(legacy?.stopWhenResolved).toBeUndefined();
+    expect(requestBody(fetchMock, 2)).toEqual({ name: "New name" });
+  });
+
   it("serializes explicit true and false silence flags when creating", async () => {
     const fetchMock = vi.fn().mockImplementation(async () => okAutomationResponse());
     vi.stubGlobal("fetch", fetchMock);

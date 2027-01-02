@@ -275,12 +275,26 @@ Recognized high-impact actions still ask and secret entry remains manual; a
 website can attach unexpected side effects to an otherwise ordinary control.
 See each mode's policy for scope and revocation.
 
+When Octo needs help, a short instruction appears below the page. Complete any
+sign-in and verification on the site, then choose **Let Octo continue** at the
+bottom right. After a redirect the footer stops referring to the previous
+page’s highlighted fields. A guided setup may explicitly offer to resume once
+after verified sign-in. Choose **Stay in control** to keep that step manual.
+
 **Take over → fill highlighted fields → Let Octo continue** is a sequential handoff.
 The browser must confirm that agent operations have stopped before manual input
 is enabled. **Let Octo continue** sends a fixed message without entered values and
 starts a fresh browser turn on that page; the chat shows it as "Let Octo continue".
 Shared page contents are still visible to project members; expansion and manual
 input do not make a Shared page private.
+
+When the page has specific highlighted controls, Studio briefly dims and
+desaturates the area around them. An **Octo paused** bubble points at the first
+control if there is room. The cue leaves clicks and focus with the page. It
+disappears on a click, a change in target position or after ten seconds. The
+outlines and Studio instructions remain useful without the cue, including in
+forced colors. A sign-in redirect or a verification challenge with no known
+target gets instructions in Studio without guessing where to point.
 
 ## Clearing data
 

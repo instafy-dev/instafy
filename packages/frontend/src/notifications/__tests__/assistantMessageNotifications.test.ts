@@ -140,7 +140,7 @@ describe("local notification privacy and account races", () => {
     expect(notifications[0].title).toBe("Instafy");
     expect(notifications[0].options.body).toBe("You have a new notification.");
     expect(notifications[1].options.body).toBe("There is a new reply to your support report.");
-    expect(notifications[0].options.tag).toBe(B);
+    expect(notifications[0].options.tag).toBe(`${A}:${B}`);
   });
   it("does not display an old-account notification when subscription lookup resolves after a switch", async () => {
     let complete: ((value: boolean) => void) | undefined;

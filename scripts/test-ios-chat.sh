@@ -36,10 +36,19 @@ mv "dist/$fixture/index.html" dist/index.html
 unset INSTAFY_CAPACITOR_IOS_PATH INSTAFY_CAPACITOR_EXTRA_PLUGINS CAPACITOR_LIVE_UPDATE_PUBLIC_KEY
 node_modules/.bin/cap copy ios
 
-simulator=$(xcrun simctl create "Instafy chat $$" com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro)
+xcodebuild build-for-testing -project ios/App/App.xcodeproj -scheme App -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath "$work/derived" -skipPackageUpdates ARCHS="$(uname -m)" COMPILER_INDEX_STORE_ENABLE=NO
+
+# The frame probe runs in WebKit. Avoid encoding a full-screen
+# movie on the hosted Mac while measuring a 200 ms transition.
+plan=("$work/derived/Build/Products/"*.xctestrun)
+plutil -replace AppUITests.PreferredScreenCaptureFormat -string screenshots "${plan[@]}"
+# Keep the notch and home indicator with fewer pixels for the virtual GPU.
+simulator=$(xcrun simctl create "Instafy chat $$" com.apple.CoreSimulator.SimDeviceType.iPhone-11)
 xcrun simctl bootstatus "$simulator" -b
-TEST_RUNNER_INSTAFY_IOS_CHAT_FIXTURE=1 xcodebuild test -project ios/App/App.xcodeproj -scheme App -destination "id=$simulator" \
-  -derivedDataPath "$work/derived" -resultBundlePath "$work/chat.xcresult" -parallel-testing-enabled NO -skipPackageUpdates \
+TEST_RUNNER_INSTAFY_IOS_CHAT_FIXTURE=1 xcodebuild test-without-building \
+  -xctestrun "${plan[@]}" -destination "id=$simulator" \
+  -resultBundlePath "$work/chat.xcresult" -parallel-testing-enabled NO \
   -only-testing:AppUITests/InstafyKeyboardRotationTests \
   -only-testing:AppUITests/AppUITests/testLongChatKeyboard
 # An empty -only-testing selection or a skipped XCTest is not coverage.

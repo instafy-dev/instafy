@@ -415,6 +415,7 @@ describe("Studio viewport and software-keyboard state", () => {
     await act(async () => {
       transcript.focus();
       expect(state.keyboardMotion).toBe("closing");
+      expect(state.dismissStartPx).toBe(464);
       expect(state.viewportHeightPx).toBe(800);
     });
     // A full-width resize can carry WebKit's old scale for one frame.
@@ -425,6 +426,7 @@ describe("Studio viewport and software-keyboard state", () => {
     // A queued native hide can arrive after the resize but before a stale echo.
     await resize(800, 800); await keyboardWillHide(); await resize(470, 470);
     expect(state.viewportHeightPx).toBe(800);
+    expect(state.dismissStartPx).toBe(464);
     expect(document.activeElement).toBe(transcript);
     expect(state.keyboardOpen).toBe(false);
   });
@@ -523,6 +525,7 @@ describe("Studio viewport and software-keyboard state", () => {
   });
 
   it.each(["hide", "resize", "resize before hint"])("uses the incoming landscape size before keyboard show (%s first)", async order => {
+    container.className = "studio-context-layout chat-composer-form";
     await openIosKeyboard();
     vi.stubGlobal("screen", { width: 400, height: 800, orientation: { type: "portrait-primary", angle: 0 } });
     const widen = async () => {
@@ -530,10 +533,11 @@ describe("Studio viewport and software-keyboard state", () => {
       viewport.width = 800;
       await resize(400, 400);
     };
-    container.className = "studio-context-layout";
     const turn = { animationName: "studio-keyboard-turn", startTime: null };
     if (order === "resize before hint") {
       await widen();
+      await widen(); // A second frame can arrive before the native hint.
+      expect(state.keyboardOpen).toBe(true);
       container.dataset.rotating = "keyboard";
       Object.assign(container, { getAnimations: () => [turn] });
     }
@@ -580,7 +584,14 @@ describe("Studio viewport and software-keyboard state", () => {
     expect(state).toMatchObject({ viewportHeightPx: 200, keyboardOpen: true });
   });
 
-  it("keeps the dock hidden when turning back before the landscape web view shrinks", async () => {
+  it.each(["none", "before show", "after show", "already shrunk"])("keeps the dock hidden until the landscape web view shrinks or turns back (stall: %s)", async stall => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    container.className = "chat-composer-form";
+    const waitForResize = async () => {
+      act(() => { vi.advanceTimersByTime(NATIVE_KEYBOARD_LEAD_MS); });
+      await flush();
+      expect(state).toMatchObject({ keyboardOpen: true, viewportHeightPx: 192 });
+    };
     await openIosKeyboard();
     vi.stubGlobal("screen", { width: 400, height: 800, orientation: { type: "portrait-primary", angle: 0 } });
     act(() => {
@@ -591,9 +602,13 @@ describe("Studio viewport and software-keyboard state", () => {
     vi.stubGlobal("innerWidth", 800);
     viewport.width = 800;
     vi.stubGlobal("screen", { width: 800, height: 400, orientation: { type: "landscape-primary", angle: 90 } });
-    await resize(400, 400);
+    if (stall === "before show") await resize(13, 13);
+    const wide = stall === "already shrunk" ? 192 : 400;
+    await resize(wide, wide);
+    if (stall === "before show") await waitForResize();
     await keyboardWillShow(208);
     act(() => { window.dispatchEvent(new Event("keyboardDidShow")); });
+    if (stall === "after show" || stall === "already shrunk") await waitForResize();
     expect(state.viewportHeightPx).toBe(192);
     // UIKit reverses direction before the delayed 192 px resize.
     act(() => { window.dispatchEvent(new Event("keyboardDidHide")); });
@@ -665,16 +680,26 @@ describe("Studio viewport and software-keyboard state", () => {
     expect(state).toMatchObject({ viewportHeightPx: 200, keyboardOpen: true });
   });
 
-  it.each(["timeout", "hardware keyboard"])("drops the rotation estimate on %s", async reason => {
+  it.each(["timeout", "hardware keyboard", "resize without hint"])("drops the rotation estimate on %s", async reason => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    container.className = "chat-composer-form";
     await openIosKeyboard();
+    if (reason === "resize without hint") {
+      vi.stubGlobal("screen", { width: 400, height: 800, orientation: { type: "portrait-primary", angle: 0 } });
+      vi.stubGlobal("innerWidth", 800);
+      viewport.width = 800;
+      await resize(400, 400);
+    }
+    if (reason === "hardware keyboard") {
+      window.dispatchEvent(Object.assign(new Event("instafyKeyboardRotation"), { width: 800, height: 200 }));
+    }
     window.dispatchEvent(new Event("keyboardDidHide"));
     await keyboardWillHide();
     vi.stubGlobal("innerWidth", 800);
     viewport.width = 800;
     await resize(400, 400);
     expect(state.viewportHeightPx).toBe(200);
-    if (reason === "timeout") {
+    if (reason !== "hardware keyboard") {
       vi.advanceTimersByTime(NATIVE_KEYBOARD_LEAD_MS); await flush();
     } else {
       await keyboardWillShow(0);

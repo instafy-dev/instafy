@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Field } from "../../../components/Field";
 import { Input } from "../../../components/Input";
-import { controllerClient } from "../../../sdk/instafy";
+import type { ControllerAgentProfile } from "../../../sdk/instafy";
 import { getCredentialRequirements } from "../../../services/runtimeController/credentials";
 import { agentRunsOnInstafyAi } from "./agentMachine";
 import { useProjectAiPolicy } from "./useProjectAiPolicy";
@@ -17,38 +17,34 @@ export const INTERVAL_HOURS_ERROR = "Enter a whole number of hours. Every hour i
  * What a repeat takes of the prompts Instafy AI gives a person each day, once
  * it takes half of them: a slower one leaves room for the person's own chats.
  */
-export function describeDailyPrompts(hours: number, dailyPrompts: number): string | null {
+export function describeDailyPrompts(hours: number, dailyPrompts: number, maySkip = false): string | null {
   const runs = isWholeHours(hours) ? Math.ceil(24 / hours) : 0;
   if (dailyPrompts <= 0 || runs * 2 < dailyPrompts) return null;
+  if (maySkip) return `Up to ${runs} runs a day. Instafy AI includes ${dailyPrompts} prompts a day, shared with your chats.`;
   return runs > dailyPrompts
     ? `That's ${runs} runs a day. Instafy AI includes ${dailyPrompts} prompts a day, so some won't start.`
     : `That's ${runs} runs a day. Instafy AI includes ${dailyPrompts} prompts a day, and your chats use them too.`;
 }
 
-export function AutomationIntervalField({ id, projectId, userId, value, onChange }: {
+export function AutomationIntervalField({ id, projectId, userId, agent, maySkip, value, onChange }: {
   id: string;
   projectId: string | null;
   userId: string | null;
+  agent: ControllerAgentProfile | undefined;
+  maySkip: boolean;
   /** NaN while the field is empty. */
   value: number;
   onChange: (hours: number) => void;
 }) {
-  const dailyPrompts = useQuery({
+  const defaultAi = useQuery({
     queryKey: ["automation-daily-prompts", userId],
     staleTime: 5 * 60_000,
-    queryFn: async () => {
-      const [defaultAi, { success, agents }] = await Promise.all([
-        getCredentialRequirements(), controllerClient.agents.list(),
-      ]);
-      // Octo does the runs. They take none of these prompts unless it is on Instafy AI, and nothing is
-      // said while that is unknown.
-      const octo = agents.find(({ handle }) => handle.toLowerCase() === "octo") ?? {};
-      const onInstafyAi = success && agentRunsOnInstafyAi(octo, defaultAi);
-      return onInstafyAi && defaultAi.managedAi ? defaultAi.managedAi.dailyPromptLimit : 0;
-    },
-  }).data ?? 0;
+    queryFn: () => getCredentialRequirements(),
+  }).data;
+  const dailyPrompts = agent && defaultAi?.managedAi && agentRunsOnInstafyAi(agent, defaultAi)
+    ? defaultAi.managedAi.dailyPromptLimit : 0;
   const { managedAiInSpace } = useProjectAiPolicy(projectId, userId);
-  const hint = managedAiInSpace === true ? describeDailyPrompts(value, dailyPrompts) : null;
+  const hint = managedAiInSpace === true ? describeDailyPrompts(value, dailyPrompts, maySkip) : null;
   const hintId = `${id}-hint`;
 
   return (

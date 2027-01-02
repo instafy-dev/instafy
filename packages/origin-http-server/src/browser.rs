@@ -394,6 +394,7 @@ const CLEAR_HUMAN_INPUT_HIGHLIGHTS_SCRIPT: &str = r#"(() => {
     const records = Array.isArray(globalThis[key]) ? globalThis[key].slice(0, 8) : [];
     for (const record of records) {
       if (!(record?.element instanceof HTMLElement)) continue;
+      if (record.cue instanceof HTMLElement && record.cue.inert) record.cue.remove();
       if (record.element.style.outline === record.appliedOutline) record.element.style.outline = typeof record.outline === "string" ? record.outline : "";
       if (record.element.style.outlineOffset === "3px") record.element.style.outlineOffset = typeof record.offset === "string" ? record.offset : "";
     }

@@ -140,6 +140,7 @@ describe("Ask Octo from a site in a preview pane", () => {
   });
 
   it("someone who may not send messages here: the layout gives the reason, and a click sends nothing", async () => {
+    await act(async () => frame().dispatchEvent(new Event("load")));
     canAsk = "You can view this space but not send messages in it, so you can't ask Octo here.";
     await render();
     expect(layouts().at(-1)?.caps).toEqual({ location: "host", ask: canAsk });
@@ -149,11 +150,15 @@ describe("Ask Octo from a site in a preview pane", () => {
     expect(statuses()).toEqual([{ id: ask.payload.id, state: "declined", reason: canAsk }]);
   });
 
-  it("where Studio takes no asks the layout leaves caps.ask out", async () => {
+  it("waits for the site before posting permissions and answers a site that speaks before load", async () => {
     await render({ asks: null });
+    expect(layouts()).toHaveLength(0);
+    await fromFrame({ source: "instafy-bind", v: 1, type: "ready" }, { clicked: false });
     expect(layouts().at(-1)?.caps).toEqual({ location: "host" });
     await fromFrame(askMessage());
     expect(send).not.toHaveBeenCalled();
+    await render();
+    expect(layouts().at(-1)?.caps).toEqual({ location: "host", ask: true });
   });
 
   it("one ask at a time per person and site, with a plain reason; the next goes once the first one's run ended", async () => {

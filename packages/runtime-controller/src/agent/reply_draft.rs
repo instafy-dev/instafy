@@ -171,6 +171,7 @@ pub(crate) async fn agent_reply_draft(
     if (crate::group_participation::job_payload_marks_agent_evaluation(&job_payload)
         || crate::group_participation::job_payload_marks_agent_declined(&job_payload))
         && (crate::group_participation::may_become_decline_sentinel(&text)
+            || crate::automations::deferral::pending_resolution(&job_payload, &text)
             || !before_speaking::has_spoken(
                 &transaction,
                 &conversation_id,

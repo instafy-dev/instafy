@@ -32,6 +32,8 @@ export interface ControllerAutomation {
   runtimeProvider: string | null;
   conversationId: string | null;
   silentWhenNothingToReport: boolean;
+  maxSkippedRuns?: number;
+  stopWhenResolved?: boolean;
   status: ControllerAutomationStatus;
   lockedUntil: string | null;
   lastRunAt: string | null;
@@ -56,6 +58,8 @@ export interface CreateControllerAutomationParams {
   runtimeMode?: ControllerAutomationRuntimeMode | null;
   runtimeProvider?: string | null;
   silentWhenNothingToReport?: boolean | null;
+  maxSkippedRuns?: number;
+  stopWhenResolved?: boolean;
   status?: ControllerAutomationStatus | null;
   accessToken?: string | null;
 }
@@ -75,6 +79,8 @@ export interface UpdateControllerAutomationParams {
   runtimeMode?: ControllerAutomationRuntimeMode | null;
   runtimeProvider?: string | null;
   silentWhenNothingToReport?: boolean | null;
+  maxSkippedRuns?: number;
+  stopWhenResolved?: boolean;
   status?: ControllerAutomationStatus | null;
   accessToken?: string | null;
 }
@@ -160,6 +166,9 @@ function normalizeAutomationPayload(payload: unknown): ControllerAutomation | nu
     runtimeProvider,
     conversationId,
     silentWhenNothingToReport: record.silentWhenNothingToReport === true,
+    maxSkippedRuns: typeof record.maxSkippedRuns === "number" && Number.isInteger(record.maxSkippedRuns) &&
+      record.maxSkippedRuns >= 0 && record.maxSkippedRuns <= 7 ? record.maxSkippedRuns : undefined,
+    stopWhenResolved: typeof record.stopWhenResolved === "boolean" ? record.stopWhenResolved : undefined,
     status,
     lockedUntil: toMaybeString(record.lockedUntil),
     lastRunAt: toMaybeString(record.lastRunAt),
@@ -254,6 +263,8 @@ export async function createProjectAutomationInController(
     runtimeMode: params.runtimeMode ?? undefined,
     runtimeProvider: params.runtimeProvider ?? undefined,
     silentWhenNothingToReport: params.silentWhenNothingToReport ?? undefined,
+    maxSkippedRuns: params.maxSkippedRuns,
+    stopWhenResolved: params.stopWhenResolved,
     status: params.status ?? undefined,
     metadata: params.metadata ?? undefined,
   };
@@ -321,6 +332,8 @@ export async function updateAutomationInController(
     "silentWhenNothingToReport",
     params.silentWhenNothingToReport ?? undefined,
   );
+  writeIfDefined("maxSkippedRuns", params.maxSkippedRuns);
+  writeIfDefined("stopWhenResolved", params.stopWhenResolved);
   writeIfDefined("status", params.status ?? undefined);
 
   const response = await fetch(`${requestContext.baseUrl}/automations/${automationId}`, {

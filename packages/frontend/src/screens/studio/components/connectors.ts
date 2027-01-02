@@ -1,6 +1,6 @@
 import type { ComponentType } from "react";
 import { pluginAuth, type ConnectorAuth } from "@instafy/sdk/plugin-auth";
-import { Cube, CubeScan, Discord, Github, Puzzle } from "iconoir-react";
+import { Cube, CubeScan, Discord, Github, Mail, Puzzle } from "iconoir-react";
 import { buildSkillImportMessage } from "../../../conversations/skillCommands";
 import pluginList from "../../../plugins/pluginList.json";
 import { FreeFinanceMark, NotionMark, SlackMark } from "./connectorMarks";
@@ -21,12 +21,6 @@ export const CONNECTOR_CATEGORIES = [
   { id: "code", label: "Code" },
   { id: "finance", label: "Finance and bookkeeping" },
   { id: "design", label: "3D models" },
-  // Empty today, and invisible because the sheet drops a section with no
-  // rows. "email" is the landing slot for the first mail pack, which needs a
-  // third-party OAuth broker in the controller before it can be written at
-  // all: a project secret is a flat environment string with no refresh or
-  // expiry, so a token that must rotate would look fine at setup and die
-  // later. "files" waits on a pack in the same way.
   { id: "email", label: "Email and calendar" },
   { id: "files", label: "Files" },
 ] as const;
@@ -82,6 +76,8 @@ export type ListedPlugin = {
 export type SkillConnector = ProductConnectorBase & {
   /** Reviewed by Studio and Desktop. A pack or model cannot choose a login method. */
   auth?: ConnectorAuth;
+  /** Require a personal tab and a private, one-person chat for browser cards naming this service. */
+  personalBrowserOnly?: { aliases?: readonly string[] };
   /** Specific phrases or file suffixes that warrant offering setup at Send. */
   offer?: { phrases: readonly string[]; extensions?: readonly string[] };
   kind: "skill";
@@ -223,6 +219,16 @@ export const CONNECTORS: readonly Connector[] = [
     category: "design",
     featured: false,
     keywords: ["room scan", "gaussian splat", "spz", "ply", "furniture", "layout", "3d", "spark", "guided tour", "exhibit"],
+  },
+  {
+    ...plugin("gmail"),
+    name: "Gmail",
+    mark: Mail,
+    category: "email",
+    featured: false,
+    keywords: ["email", "google mail", "inbox"],
+    linkHosts: ["mail.google.com"],
+    personalBrowserOnly: { aliases: ["google mail"] },
   },
   CUSTOM_SKILL_IMPORT,
 ];

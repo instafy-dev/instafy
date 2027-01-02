@@ -13,9 +13,25 @@ const draftStorage = () => isDesktopShell() || Capacitor.isNativePlatform() ? lo
 const MAX_DRAFTS = 50;
 const MAX_STORED_LENGTH = 1_000_000;
 
+// Most reducer changes affect one chat's messages or run state. Check only
+// the fields saved below before touching synchronous storage or encoding text.
+function sameDraft(a: ConversationState, b: ConversationState) {
+  return a === b || (!a.draft && !b.draft && !a.nextDraft && !b.nextDraft) ||
+    (a.draft === b.draft && a.draftEditorState === b.draftEditorState && a.nextDraft === b.nextDraft &&
+      a.reviewDraft === b.reviewDraft && a.localId === b.localId && a.controllerId === b.controllerId &&
+      a.unavailableControllerId === b.unavailableControllerId && a.title === b.title &&
+      a.visibility === b.visibility && a.createdAt === b.createdAt && a.lifecycleStatus === b.lifecycleStatus);
+}
+
 /** Only unsent text/editor state and the identity needed to reopen its composer.
  * History, files, runtime authority and attachments are never stored here. */
-export function saveConversationDrafts(userId: string, state: ConversationsState, options?: { recovering?: boolean }): void {
+export function saveConversationDrafts(
+  userId: string, state: ConversationsState, options?: { recovering?: boolean; previous?: ConversationsState | null },
+): boolean {
+  const previous = options?.previous;
+  if (previous && state.projectKey === previous.projectKey && state.sequence === previous.sequence &&
+      state.conversations.length === previous.conversations.length &&
+      state.conversations.every((chat, i) => sameDraft(chat, previous.conversations[i]))) return true;
   try {
     const key = keyFor(userId, state.projectKey);
     const storage = draftStorage();
@@ -27,12 +43,13 @@ export function saveConversationDrafts(userId: string, state: ConversationsState
       createdAt: c.createdAt, lifecycleStatus: c.lifecycleStatus,
     }));
     const serialized = drafts.length ? JSON.stringify({ drafts, sequence: state.sequence }) : null;
-    if (options?.recovering && (!serialized || serialized.length > MAX_STORED_LENGTH)) return;
+    if (options?.recovering && (!serialized || serialized.length > MAX_STORED_LENGTH)) return false;
     if (serialized && serialized.length <= MAX_STORED_LENGTH) {
       if (storage.getItem(key) !== serialized) storage.setItem(key, serialized);
     } else if (storage.getItem(key)) storage.removeItem(key);
     if (storage !== sessionStorage && sessionStorage.getItem(key)) sessionStorage.removeItem(key);
-  } catch { /* Storage unavailable: retain the existing in-memory draft. */ }
+    return true;
+  } catch { return false; } // Let the next commit retry if storage was unavailable.
 }
 
 /** Only the chat identity comes from a signed-out sender. A newer draft might

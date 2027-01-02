@@ -72,25 +72,38 @@ export function useOrganizationChatTabs({ userId, orgKey, projects, projectId, r
   const project = projects.find(item => item.id === projectId);
   const known = useMemo(() => new Map(conversations.filter(chat => chat.lifecycleStatus !== "deleted" && chat.lifecycleStatus !== "hidden")
     .map(chat => [chat.localId, chat])), [conversations]);
-  const nextProject = useMemo(() => {
-    if (!userId || !ready || !project || !projectId) return null;
-    const previous = new Map((state[projectId] ?? []).map(tab => [tab.conversationId, tab]));
-    return tabs.flatMap(tab => {
-      if (tab.kind !== "conversation") return [];
+  const currentState = useMemo(() => {
+    if (!userId || !ready || !project || !projectId) return state;
+    const saved = state[projectId];
+    const previous = new Map(saved?.map(tab => [tab.conversationId, tab]));
+    const next: OrganizationChatReference[] = [];
+    for (const tab of tabs) {
+      if (tab.kind !== "conversation") continue;
       const chat = known.get(tab.conversationId);
-      if (!chat) return [];
+      if (!chat) continue;
       const owned = activeTab?.workspaceOwner;
       const isActive = owned?.userId === userId && owned.projectId === projectId && owned.conversationId === chat.localId;
       const viewTabId = isActive ? activeTab?.id
         : activeTab?.kind === "conversation" && activeTab.conversationId === chat.localId ? undefined : previous.get(chat.localId)?.viewTabId;
-      return [{ id: organizationChatId(projectId, chat.localId), projectId, orgKey: project.orgId ?? "personal",
-        conversationId: chat.localId, controllerId: chat.controllerId ?? undefined, title: chat.title,
-        preview: tab.preview === true, viewTabId, badge: tab.badge }];
-    });
+      const tabOrg = project.orgId ?? "personal";
+      const controllerId = chat.controllerId ?? undefined;
+      const preview = tab.preview === true;
+      // Drafts and streamed messages change the conversation, but should not
+      // serialize and save the navigation state of every space on each edit.
+      const prior = saved?.[next.length];
+      if (prior && prior.conversationId === chat.localId && prior.orgKey === tabOrg && prior.controllerId === controllerId &&
+          prior.title === chat.title && prior.preview === preview && prior.viewTabId === viewTabId && prior.badge === tab.badge) {
+        next.push(prior);
+      } else {
+        next.push({ id: organizationChatId(projectId, chat.localId), projectId, orgKey: tabOrg,
+          conversationId: chat.localId, controllerId, title: chat.title, preview, viewTabId, badge: tab.badge });
+      }
+    }
+    if (saved && saved.length === next.length && next.every((tab, i) => tab === saved[i])) return state;
+    return { ...state, [projectId]: next };
   }, [activeTab, known, project, projectId, ready, state, tabs, userId]);
-  const currentState = useMemo(() => nextProject && projectId ? { ...state, [projectId]: nextProject } : state, [nextProject, projectId, state]);
   useEffect(() => {
-    if (snapshot.userId === userId && JSON.stringify(snapshot.state) === JSON.stringify(currentState)) return;
+    if (snapshot.userId === userId && snapshot.state === currentState) return;
     setSnapshot({ userId, state: currentState });
   }, [currentState, snapshot, userId]);
   useEffect(() => {
@@ -112,8 +125,8 @@ export function useOrganizationChatTabs({ userId, orgKey, projects, projectId, r
     // As in the chat itself, an agent that may stay silent shows no sign until it speaks, nor
     // does a run whose metadata, which would say so, has not arrived.
     const replying = (chat: ConversationState) => live.some(run => run.conversationId === chat.controllerId &&
-      (hasVisibleAssistantMessageForRun(chat.messages, run.id) ||
-        (Boolean(run.metadata) && !readGroupParticipationAgentEvaluation(run.metadata))));
+      ((Boolean(run.metadata) && !readGroupParticipationAgentEvaluation(run.metadata)) ||
+        hasVisibleAssistantMessageForRun(chat.messages, run.id)));
     return (currentState[projectId] ?? [])
       .filter(tab => tab.orgKey === orgKey)
       .map(tab => {

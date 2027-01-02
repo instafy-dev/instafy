@@ -1628,8 +1628,11 @@ describe("PersonalBrowserSurface", () => {
   it("respects Stay in control across a redirect even when Desktop detects a completed sign-in", async () => {
     const { render, resume, button } = guidedSetup();
     await render({ url: "https://example.com/login" });
+    const guidance = () => container.querySelector('[data-testid="browser-human-input-guidance"]')?.textContent;
+    expect(guidance()).toContain("Octo will resume once");
     expect(button("Let Octo continue")!.title).toContain("only if Octo is still waiting");
     await act(async () => button("Stay in control")!.click());
+    expect(guidance()).not.toContain("Octo will resume once");
     expect(button("Let Octo continue")!.title).not.toContain("only if Octo is still waiting");
     await render({ signInCompletedHandoffId: "sign-in" });
     expect(resume).not.toHaveBeenCalled();
@@ -1688,7 +1691,10 @@ describe("PersonalBrowserSurface", () => {
     model.status = { ...model.status!, humanControlReady: true };
     await render();
     const row = container.querySelector('[data-testid="browser-human-input-row"]');
-    expect(row?.textContent).toContain("Octo will wait");
+    const guidance = row?.querySelector('[data-testid="browser-human-input-guidance"]');
+    expect(guidance?.textContent).toBe("Finish sign-in or verification first.");
+    expect(row?.previousElementSibling?.getAttribute("data-testid")).toBe("personal-browser-page-area");
+    expect(guidance?.closest(".sr-only")).toBeNull();
     expect(row?.contains(button())).toBe(true);
     expect(container.querySelectorAll('[data-testid="browser-human-input-continue"]')).toHaveLength(1);
     expect(container.textContent).not.toContain("highlighted field");

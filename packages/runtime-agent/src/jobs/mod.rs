@@ -189,7 +189,7 @@ const COLLABORATION_SKILL_ROUTING_MAX_CHARS: usize = 1_400;
 /// shipped one, with little to spare, so a rule added there takes one out. A space's longer copy
 /// is cut here and marked. It is counted as the step reads the section
 /// ([`browser_routing_section_for_search_state`]).
-const BROWSER_SKILL_ROUTING_MAX_CHARS: usize = 2_273;
+const BROWSER_SKILL_ROUTING_MAX_CHARS: usize = 2_460;
 /// What the routing step reads above the browser skill's routing section when Octo's turn for the
 /// message can search the web: the job's grant lets that turn use the AI's own web search
 /// (`job_proxy_auth`), which the routing step itself never does. It comes above the section, so
@@ -4797,6 +4797,9 @@ const SECRET_REJECTION_CONTRACT: &str = "\
 - On a 401/403 or auth error, include the fitting `actions`.\n\
 - When the service or the skill's check rejects a value the space already holds (not a permission error on one resource), emit `request_secret` again for every value that rejection could be about, even if the person says they already replaced them in Secrets.\n\
 - `request_secret`: { type, name, optional valueLabel, description, whereToGet, skill, sensitive, agentHandles }\n";
+
+// A schedule can outlive the chat. An active goal immediately requests another turn.
+const GOAL_TURN_RULE: &str = "- Active goals rerun immediately. Start only on explicit request, never for a scheduled check. If a goal explicitly requires separate assistant turns, advance it in `summary` and emit an active `goal_update` only for work you can do now.\n";
 
 /// What a browser turn is told of its answer on its thread's first turn: its shape, and that it
 /// is a reply. Its only tools are its browser's, and what the runtime acts on in its answer is its
@@ -13006,7 +13009,21 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
 
         let mut runtime_section = String::from("\nRuntime context:\n");
         let _ = writeln!(runtime_section, "- Project ID: {project_id}");
+        if let Some(handle) = extract_agent_metadata(job)
+            .and_then(|agent| agent.get("handle"))
+            .and_then(JsonValue::as_str)
+            .and_then(normalize_codex_agent_handle)
+        {
+            let _ = writeln!(runtime_section, "- Current agent: @{handle}");
+        }
         let _ = writeln!(runtime_section, "- Conversation ID: {conversation_id}");
+        // The automation skill can only offer a private check in a private chat.
+        // Never insert arbitrary client-supplied text into this section.
+        match job.payload["metadata"]["conversationVisibility"].as_str() {
+            Some("private") => runtime_section.push_str("- This is a private chat.\n"),
+            Some("public" | "team") => runtime_section.push_str("- This is a shared chat.\n"),
+            _ => {}
+        }
         let _ = writeln!(runtime_section, "- Run ID: {run_id}");
         append_prompt_section(
             &mut prompt,
@@ -13519,13 +13536,13 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
                     } else {
                         SECRET_REJECTION_CONTRACT
                     },
+                    if browser_turn { "" } else { GOAL_TURN_RULE },
                     if browser_turn {
                         ""
                     } else {
                         "- A request to create/start a goal also starts goal execution. Start now.\n\
                 - If you can finish now, do so in `summary` and emit one completed `goal_update`; do not leave simple finite goals active.\n\
-                - If it explicitly requires separate assistant turns, take the next step in `summary` and emit an active `goal_update` even in the final JSON.\n\
-                - For a newly requested goal, do not block only because evidence has not been gathered yet. If safe read-only tools or project context can materially advance the goal, use them before deciding status.\n\
+                - For new goals, do not block only because evidence has not been gathered yet. Try read-only tools.\n\
                 - Block a newly requested goal only when required evidence, permissions, runtime access, or user input cannot be obtained with the available safe tools. Explain the concrete blocker in `summary` and emit one blocked `goal_update`.\n\
                 - If task success depends on current workspace/runtime state, use tools before answering and report concrete observations. For command execution, call the available runtime command tool (`exec_command` or `shell`); if neither is callable, return that concrete blocker in `summary`. Do not treat missing command tools as a blocker for file-only create/edit/delete requests when you can return inline `files[]` content.\n"
                     },
@@ -13735,9 +13752,9 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
               - { type: 'goal_update', status: 'active' | 'paused' | 'completed' | 'blocked' | 'canceled', optional objective: string, optional progressSummary: string, optional doneWhen: string, optional stopWhen: string, optional operation: 'clear' }\n\
               - Emit `goal_update` when the latest user request explicitly asks to create, set, start, update, pause, resume, complete, block, cancel, or clear a conversation goal, or when an active conversation goal is included and this turn has concrete evidence that the goal changed. Use status `active` with `objective` to create or update a goal. Do not infer goals from ordinary questions or small one-off requests.\n\
               - A request to create/start a goal also authorizes starting the work now. Do not respond with only a goal-created acknowledgement or a suggestion to start later.\n\
-              - If a newly requested goal can be fully satisfied in the current turn without waiting, background work, or user input, the `summary` must contain the completed result and `actions` must include `goal_update` with status `completed`. Use status `active` only when meaningful work remains after this turn.\n\
-              - If a newly requested goal explicitly requires separate assistant turns, do the next useful step in `summary` and emit `goal_update` with status `active`; do not block just because this response is one final JSON object.\n\
-              - For a newly requested goal, do not block only because evidence has not been gathered yet. If safe read-only tools or project context can materially advance the goal, use them before deciding status.\n\
+              - If a newly requested goal can be fully satisfied in the current turn without waiting, background work, or user input, the `summary` must contain the completed result and `actions` must include `goal_update` with status `completed`. Use status `active` only when meaningful work remains after this turn.\n",
+            GOAL_TURN_RULE,
+            "- For a newly requested goal, do not block only because evidence has not been gathered yet. If safe read-only tools or project context can materially advance the goal, use them before deciding status.\n\
               - Block a newly requested goal only when required evidence, permissions, runtime access, or user input cannot be obtained with the available safe tools. The `summary` must name that blocker and `actions` must include `goal_update` with status `blocked`.\n\
               - Sibling lanes must be self-contained at start. Do not create a preparation sibling plus dependent review siblings in the same plan; prepare shared inputs first with normal runtime tools, then emit the plan with exact paths.\n\
               - In `multi_agent_plan.lead`, describe the lead continuation checkpoint you want after sibling jobs finish. The controller only persists/leases jobs and reports statuses; the lead agent decides whether to answer, synthesize, spawn follow-ups, or ask the user.\n\
@@ -14120,6 +14137,21 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
             "latestUserRequest",
             &latest_request_section,
         );
+
+        // A successful check with no match is still an observation. Explain how to
+        // return it without turning the ordinary evidence summary into a notification.
+        if choice_question::is_scheduled_run(job)
+            && controller_lets_the_turn_decline(job)
+            && job.payload["metadata"]["groupParticipation"]["reason"].as_str()
+                == Some("automation_nothing_to_report")
+        {
+            append_prompt_section(
+                &mut prompt,
+                &mut prompt_section_metrics,
+                "quietAutomation",
+                "\nEvery visible answer sends a notification. Use current evidence. For web pages use `instafy web read --fresh`. Monitoring alone does not authorize edits, including tracking files. Use the source and prior reports for comparisons. If the condition is false now, missing earlier values alone do not require a report. Report findings that meet the requested condition, errors, incomplete checks and changes you made. If the check succeeded with nothing to report, return exactly NO_RESPONSE (in `summary` for JSON, with empty files and actions). This replaces the usual evidence summary. An all-clear or confirmation that nothing matched would notify the person.\n",
+            );
+        }
 
         if let Some(observation) = routing_pre_observation {
             append_prompt_section(
@@ -18423,7 +18455,7 @@ fn codex_missing_final_recovery_prompt(
         - Return exactly one final assistant message as a JSON object shaped as {{ \"summary\": string, \"files\": [], optional \"actions\": [] }}. Do not end with reasoning only.\n\
         - Supported action for goals: {{ \"type\": \"goal_update\", \"status\": \"active\" | \"completed\" | \"blocked\" | \"paused\" | \"canceled\", optional \"objective\": string, optional \"progressSummary\": string, optional \"doneWhen\": string, optional \"stopWhen\": string }}.\n\
         - If the latest request asks to create, set, start, or update a goal, include exactly one `goal_update`: use `completed` when this retry fully satisfies it, `blocked` only when required evidence, permissions, runtime access, or user input cannot be obtained with the available safe tools, and `active` only when meaningful work remains.\n\
-        - If the latest request explicitly requires separate assistant turns, do the next useful step in `summary` and use `goal_update` status `active` while more steps remain; do not block just because this response is one final JSON object.\n\
+        {GOAL_TURN_RULE}\
         - For newly requested goals, do not block only because evidence has not been gathered yet. If safe read-only tools or project context can materially advance the goal, use them before deciding status.\n\
         - Do not wrap the JSON in Markdown or code fences.\n\
         - If a repo is imported or cloned into a subdirectory, treat that repo directory as the working directory for repo-local commands.\n\
@@ -24185,7 +24217,7 @@ fn format_active_goal_section(metadata: Option<&JsonValue>) -> Option<String> {
         "- On automatic goal continuations or goal-health warnings, first compare recent loop evidence with the objective. If the loop is repeating, stalled, or cannot materially advance, change strategy or emit a blocked/completed `goal_update`; do not keep micro-optimizing the same path.\n",
     );
     formatted.push_str(
-        "- If the goal explicitly requires separate assistant turns, do the next useful step in this turn and leave the goal active when more steps remain; do not block just because this response is one final JSON object.\n",
+        "- If the goal explicitly requires separate assistant turns, do the next useful step in this turn and keep it active while work can advance now. Complete a goal to set up a check once saved. Pause a goal waiting solely for the scheduled result.\n",
     );
     formatted.push_str(
         "- If the latest user request is this goal objective and your final answer satisfies it, emit `goal_update` with status `completed` in the same final JSON. For simple finite objectives, do not leave the goal active after answering.\n",
@@ -33516,6 +33548,7 @@ pub(crate) mod tests {
         assert!(prompt.contains("also starts goal execution"));
         assert!(prompt.contains("do not leave simple finite goals active"));
         assert!(prompt.contains("explicitly requires separate assistant turns"));
+        assert!(prompt.contains("never for a scheduled check"));
         assert!(prompt.contains("do not block only because evidence has not been gathered yet"));
         assert!(prompt.contains("cannot be obtained with the available safe tools"));
         assert!(prompt.contains("emit one blocked `goal_update`"));
@@ -42996,6 +43029,7 @@ pub(crate) mod tests {
         assert!(prompt.contains("also authorizes starting the work now"));
         assert!(prompt.contains("Use status `active` only when meaningful work remains"));
         assert!(prompt.contains("explicitly requires separate assistant turns"));
+        assert!(prompt.contains("never for a scheduled check"));
         assert!(prompt.contains("do not block only because evidence has not been gathered yet"));
         assert!(prompt.contains("cannot be obtained with the available safe tools"));
         assert!(prompt.contains("`actions` must include `goal_update` with status `blocked`"));
@@ -43631,6 +43665,7 @@ pub(crate) mod tests {
         assert!(prompt.contains("Supported action for goals"));
         assert!(prompt.contains("include exactly one `goal_update`"));
         assert!(prompt.contains("explicitly requires separate assistant turns"));
+        assert!(prompt.contains("never for a scheduled check"));
         assert!(prompt.contains("cannot be obtained with the available safe tools"));
         assert!(!prompt.contains("compact recovery retry"));
         assert!(!prompt.contains("Previous conversation"));
@@ -45739,6 +45774,7 @@ pub(crate) mod tests {
         assert!(section.contains("simple finite objectives"));
         assert!(section.contains("goal-health warnings"));
         assert!(section.contains("explicitly requires separate assistant turns"));
+        assert!(section.contains("Pause a goal waiting solely for the scheduled result"));
     }
 
     #[test]

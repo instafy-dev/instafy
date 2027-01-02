@@ -1,0 +1,104 @@
+name: Playwright upgrades
+
+on:
+  schedule:
+    - cron: "26 5 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact stable Playwright version newer than the pin (empty compares npm latest)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: playwright-upgrades-${{ github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    name: Audit the runtime Playwright pin
+    if: github.event_name != 'schedule' || github.repository == 'instafy-dev/instafy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /docker/runtime/Dockerfile
+            /scripts/playwright-upgrades.mjs
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - run: node scripts/playwright-upgrades.mjs audit
+
+  discover:
+    name: Find new stable Playwright versions
+    if: github.event_name != 'schedule' || github.repository == 'instafy-dev/instafy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      versions: ${{ steps.releases.outputs.versions }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /docker/runtime/Dockerfile
+            /scripts/playwright-upgrades.mjs
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Read the last successful release check
+        if: github.event_name == 'schedule'
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/playwright-upgrades.mjs checkpoint
+      - name: Check npm publication times
+        id: releases
+        env:
+          SINCE: ${{ steps.previous.outputs.since }}
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: node scripts/playwright-upgrades.mjs discover
+
+  benchmark:
+    name: Compare Playwright ${{ matrix.version }} with the runtime pin
+    needs: discover
+    if: needs.discover.outputs.versions != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        version: ${{ fromJSON(needs.discover.outputs.versions) }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Measure both versions in offline Chromium
+        env:
+          CANDIDATE: ${{ matrix.version }}
+          BENCHMARK_OUTPUT: ${{ runner.temp }}/playwright-comparison.json
+        run: node scripts/playwright-upgrades.mjs benchmark
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-${{ matrix.version }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/playwright-comparison.json
+          if-no-files-found: error
+          retention-days: 30

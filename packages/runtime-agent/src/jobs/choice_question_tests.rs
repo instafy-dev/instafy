@@ -65,6 +65,79 @@ fn prompt_of(job: &LeaseJob, provider_state: Option<&JsonValue>) -> (String, Jso
 }
 
 #[test]
+fn runtime_context_identifies_the_agent_that_asked_on_a_follow_up() {
+    let restored = json!({ "defaultThreadId": "thread", "historyReplayRequired": false });
+    for state in [None, Some(&restored)] {
+        let job = chat_turn(json!({"agent":{"handle":"@Helper"}}));
+        assert!(
+            prompt_of(&job, state)
+                .0
+                .contains("- Current agent: @helper\n")
+        );
+        let invalid = chat_turn(json!({"agent":{"handle":"name\nother text"}}));
+        assert!(!prompt_of(&invalid, state).0.contains("- Current agent:"));
+    }
+}
+
+#[test]
+fn the_agent_knows_when_an_offer_would_be_private() {
+    let restored = json!({ "defaultThreadId": "thread", "historyReplayRequired": false });
+    for state in [None, Some(&restored)] {
+        for (visibility, kind) in [
+            ("private", "private"),
+            ("public", "shared"),
+            ("team", "shared"),
+        ] {
+            let job = chat_turn(json!({"conversationVisibility":visibility}));
+            assert!(
+                prompt_of(&job, state)
+                    .0
+                    .contains(&format!("- This is a {kind} chat."))
+            );
+        }
+        let unknown = chat_turn(json!({"conversationVisibility":"private\nextra"}));
+        assert!(
+            !prompt_of(&unknown, state)
+                .0
+                .contains("This is a private chat.")
+        );
+    }
+}
+
+#[test]
+fn only_a_quiet_scheduled_check_can_suppress_the_evidence_summary() {
+    let restored = json!({ "defaultThreadId": "thread", "historyReplayRequired": false });
+    let mut quiet = scheduled_run();
+    quiet["groupParticipation"] = json!({
+        "decision":"agent_evaluation", "reason":"automation_nothing_to_report",
+        "enforcedBy":"runtime-controller"
+    });
+    let mut untrusted = quiet.clone();
+    untrusted["groupParticipation"]["enforcedBy"] = json!("client");
+    let mut review = quiet.clone();
+    review["spaceReview"] = json!({"enforcedBy":"runtime-controller"});
+    for state in [None, Some(&restored)] {
+        for metadata in [
+            quiet.clone(),
+            scheduled_run(),
+            untrusted.clone(),
+            review.clone(),
+            json!({}),
+        ] {
+            let (prompt, _) = prompt_of(&chat_turn(metadata.clone()), state);
+            assert_eq!(
+                prompt.contains("Monitoring alone does not authorize edits"),
+                metadata == quiet
+            );
+            assert_eq!(
+                prompt.contains("return exactly NO_RESPONSE (in `summary` for JSON"),
+                metadata == quiet
+            );
+        }
+    }
+}
+
+#[test]
 fn a_turn_that_may_ask_reads_how_and_a_scheduled_run_what_to_do_with_nobody_there() {
     let restored = json!({ "defaultThreadId": "existing-thread", "historyReplayRequired": false });
     for (name, metadata, provider_state, scheduled) in [

@@ -1,3 +1,4 @@
+import { SKILL_CONNECTORS } from "./connectors";
 import { createContext } from "react";
 import { didSendFailForPromptSentFromThisPage } from "../../../conversations/sentPromptRegistry";
 import type { ChatMessage } from "../types";
@@ -67,6 +68,8 @@ export type BrowserRequestHost = {
   cancelPendingGuide?: (jobId: string) => void;
   transport: BrowserTransport;
   personalAvailable: boolean;
+  /** Private requires a resolved audience of one person and an unshared tab. */
+  browserPrivacy?: "private" | "sharing" | "group";
   /**
    * The Workspace browser is already known not to open here. Anything not
    * known yet, such as a browser that has not started, counts as available.
@@ -173,9 +176,29 @@ export function macWindowBlockReason(mode: InstafyDesktopPersonalBrowserStatus["
     : null;
 }
 
+// Only refuse a handoff. A service name or address never grants access, starts
+// a browser or selects a different profile. This is not a navigation policy.
+export function privateBrowserIssue(
+  task: string, transport: BrowserTransport, privacy: BrowserRequestHost["browserPrivacy"], available = true,
+): string | null {
+  const hosts = hostsNamedIn(task);
+  const words = " " + task.toLowerCase().replace(/[^\p{L}\p{N}@]+/gu, " ") + " ";
+  const matched = SKILL_CONNECTORS.some(c => c.personalBrowserOnly && (
+    c.linkHosts?.some(host => hosts.has(host)) ||
+    [c.name, ...(c.personalBrowserOnly.aliases ?? [])].some(name => words.includes(" " + name.toLowerCase() + " "))
+  ));
+  if (!matched) return null;
+  if (!available) return "Open this chat in the Instafy desktop app to use the browser on this device.";
+  if (privacy === "sharing") return "Stop sharing your tab before opening this site.";
+  if (privacy !== "private") return "Use a private chat without other people for this task.";
+  return transport === "personal" ? null : "Choose This device in Instafy Desktop and ask again in this private chat.";
+}
+
 /** Why pressing this card cannot open a browser here, or null when it can. */
 export function browserRequestUnavailableReason(request: BrowserRequest, host: BrowserRequestHost): string | null {
   const transport = browserRequestTransport(request, host.transport, host);
+  const issue = privateBrowserIssue(request.task, transport, host.browserPrivacy, host.personalAvailable);
+  if (issue) return issue;
   if (transport === "personal") {
     if (!host.personalAvailable) return "This uses the browser on your device. Open this chat in the Instafy desktop app to continue.";
     return host.personalTurnsAllowed === false
@@ -185,7 +208,40 @@ export function browserRequestUnavailableReason(request: BrowserRequest, host: B
   return host.sharedUnavailable ? "Instafy's browser is not available in this workspace." : null;
 }
 
-const ADDRESS_PATTERN = /\bhttps?:\/\/[^\s<>"'`)\]]+/gi;
+export const ADDRESS_PATTERN = /\bhttps?:\/\/[^\s<>"'`)\]]+/gi;
+// A bare host such as dashboard.stripe.com, not the domain of an email
+// address and not followed by more labels.
+const BARE_HOST_PATTERN =
+  /(^|[^a-z0-9@._-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63})(?=$|[^a-z0-9.-]|\.(?![a-z0-9]))/gi;
+const IPV4_PATTERN = /(^|[^0-9.])((?:\d{1,3}\.){3}\d{1,3})(?=$|[^0-9.]|\.(?![0-9]))/g;
+
+function normalizeHost(host: string): string {
+  return host.trim().toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
+}
+
+/**
+ * Every host a text names: in http(s) addresses, as bare domains, and as
+ * IPv4 addresses. Broader than the hosts a card shows, because an address
+ * anywhere in a task is somewhere the browser may go.
+ */
+export function hostsNamedIn(text: string): Set<string> {
+  const hosts = new Set<string>();
+  const add = (host: string) => {
+    const normalized = normalizeHost(host);
+    if (normalized) hosts.add(normalized);
+  };
+  for (const match of text.matchAll(ADDRESS_PATTERN)) {
+    try {
+      add(new URL(match[0]).hostname);
+    } catch {
+      // Not an address after all.
+    }
+  }
+  for (const match of text.matchAll(BARE_HOST_PATTERN)) add(match[2]!);
+  for (const match of text.matchAll(IPV4_PATTERN)) add(match[2]!);
+  return hosts;
+}
+
 const LEADING_HOST_PATTERN = /^\s*(?:please\s+)?(?:open|go to|visit)\s+((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63})(?=[/:\s,;)]|\.?$|\.\s)/i;
 
 /**

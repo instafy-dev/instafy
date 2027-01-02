@@ -23,10 +23,11 @@ export function automationRunHistoryKey(userId: string | null, projectId: string
   return ["automation-recent-runs", userId, projectId] as const;
 }
 
-export function AutomationRunHistoryProvider({ projectId, userId, automations, children }: {
+export function AutomationRunHistoryProvider({ projectId, userId, automations, refreshSchedules, children }: {
   projectId: string | null;
   userId: string | null;
   automations: ControllerAutomation[];
+  refreshSchedules: () => Promise<void>;
   children: ReactNode;
 }) {
   const runs = useOptionalRuntimeState()?.runs ?? NO_LIVE_RUNS;
@@ -96,6 +97,23 @@ export function AutomationRunHistoryProvider({ projectId, userId, automations, c
       }),
     };
   }, [hasRun, history.isError, projectId, runs, snapshot]);
+  // A check may finish before the first history read. Reconcile a newer
+  // completion once, even when the schedule stays active after that check.
+  const reconciled = useRef(new Map<string, string>());
+  useEffect(() => {
+    if (value.status !== "available") return;
+    let finished = false;
+    for (const automation of automations) {
+      if (automation.status !== "active" || !(automation.stopWhenResolved || automation.maxSkippedRuns)) continue;
+      const run = getAutomationLatestRun(automation, value.runs);
+      if (run?.status !== "success" || reconciled.current.get(automation.id) === run.id) continue;
+      if (Date.parse(run.updatedAt ?? "") > Date.parse(automation.updatedAt)) {
+        reconciled.current.set(automation.id, run.id);
+        finished = true;
+      }
+    }
+    if (finished) void refreshSchedules();
+  }, [automations, refreshSchedules, value]);
   const reading = history.isFetching;
   const upToDate = !reading && !history.isError && snapshot?.status === "available" && !snapshot.outdated;
   const context = useMemo(() => ({ ...value, reading, upToDate }), [reading, upToDate, value]);

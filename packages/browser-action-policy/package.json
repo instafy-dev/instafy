@@ -22,6 +22,10 @@
       "types": "./formSubmission.d.ts",
       "default": "./formSubmission.js"
     },
+    "./humanInput": {
+      "types": "./humanInput.d.ts",
+      "default": "./humanInput.js"
+    },
     "./linkOnly": {
       "types": "./linkOnly.d.ts",
       "default": "./linkOnly.js"
@@ -36,6 +40,8 @@
     "pageCapture.d.ts",
     "formSubmission.js",
     "formSubmission.d.ts",
+    "humanInput.js",
+    "humanInput.d.ts",
     "linkOnly.js",
     "linkOnly.d.ts",
     "README.md"

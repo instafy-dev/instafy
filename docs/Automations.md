@@ -5,6 +5,116 @@ user and project. The default `prompt` mode writes visible results to its automa
 The explicitly opted-in `space_review` mode starts a normal private Octo chat only when it finds a
 useful new topic; see [Space review](Space-Review.md).
 
+## Give an agent an ongoing responsibility
+
+In Home or any ordinary space, tell the agent what to watch and when you want to hear
+from it. For example, “Check the shared plan every weekday at 9 and let me know only
+when a new decision needs me.” With a clear request, time and accessible source, the
+agent can set it up directly. The shared automation skill uses the current space,
+the agent in the chat and private delivery for findings. It checks for an existing
+schedule first. If an agent omits the selection while setting up a private, quiet
+recurring check, the controller uses that agent’s saved profile. An explicit agent
+selection takes precedence.
+
+In a private chat, the agent can offer to watch for a change that would unblock a
+specific next step, even the first time you bring it up. It can also offer when you
+describe checking something repeatedly. A standalone status question or an already
+resolved issue should get a direct answer. If timing is open, the agent suggests
+checking after the source updates, or daily if that’s unknown.
+
+With [choice buttons](Chat-Activity.md#a-question-with-buttons), one press sends
+your answer to the same agent. Otherwise you can reply in words. The offer itself
+creates no schedule. Declining leaves existing schedules alone.
+The agent uses the conversation to avoid asking again. This preference lasts only
+as long as that context is available.
+
+You can also use **Automations → New schedule**. Choose an agent if you have more
+than one. Turn on **Only notify me when there’s something to report** for quiet checks.
+**Advanced** holds the machine, time zone and optional skip limit. The schedule shows
+the time zone even when Advanced is closed. Findings and replies share a private
+automation chat. Pause, edit or delete the schedule in Automations. Pausing allows a
+run in progress to finish.
+
+### Waiting for one change
+
+For example, “We're waiting on the venue's confirmation in the shared booking log
+before we can send invitations.” The agent should read the log, offer to check again
+and explain when it will stop. On acceptance it saves the source, the current state
+and what would count as confirmation. A successful check with no confirmation stays
+quiet. A tentative reply leaves the schedule active. A verified match triggers a
+private report and pauses the schedule. The history remains available and you can
+resume the schedule in Automations.
+
+The agent judges whether the condition is met. An access error should be reported
+and leave the schedule running. Give the automation a source it can read without the
+original chat or your help signing in. A watch doesn't connect an inbox or grant
+access to a site. For web pages the skill asks the agent to read the current page with
+`instafy web read --fresh` on each check. Each check uses one prompt. The fastest repeat
+is hourly. For changes between checks, use a source with dated history. A snapshot of
+the latest value can miss a change that has already reversed.
+
+For a finite wait, enable **Pause after a confirmed match** under **Advanced** or add
+`--stop-when-resolved` to a private, recurring, quiet prompt with one agent. Leave it
+off for ongoing monitoring, such as a weekly check for new decisions. Agents running
+on the local Claude Code engine cannot pause checks automatically. Scheduled work
+uses normal tool permissions. State any permitted actions explicitly. Quiet delivery
+by itself does not restrict tool use.
+
+```bash
+instafy automations create --space "<space-id>" --name "Plan follow-up" \
+  --agent @helper --prompt "Check PLAN.md. Report new decisions I need to make, with evidence. Leave the file unchanged." \
+  --schedule-kind weekly --days mo,tu,we,th,fr --time 09:00 --timezone Europe/Vienna \
+  --silent-when-nothing-to-report --max-skipped-runs 1 --json
+```
+
+**After a quiet check** defaults to **Keep the schedule**. For a private, recurring
+quiet prompt, the owner can allow the selected agent to skip up to seven scheduled
+checks in a row.
+If the plan says a decision cannot be made until Monday, skipping Friday’s check on
+Thursday moves the next check to Monday. If timing is uncertain, the agent should keep
+Friday. The agent cannot add runs using this permission. Each actual run consumes a
+prompt even if it stays quiet. Set the limit to zero to restore the next regular slot,
+including when the agent has already chosen a later check.
+
+Only the owner can opt into automatic pausing or skipping. To change these settings
+after creation, use the editor or the CLI signed in as the owner. A run may request
+only the outcome the owner authorized for its own check. It cannot edit or delete
+the schedule directly.
+
+This uses existing prompt automations and the automation skill. It does not grant
+access to another account, space or chat. For check-ins across connected spaces, use
+[Space review](#space-review-mode) and opt in each source separately. The managed review
+continues to have its own evidence rules and fixed cadence.
+
+### How the controller applies the choice
+
+Apply `20270101205400_automation_deferral.sql` and
+`20270102090100_automation_resolution.sql` before updating the controller. The
+create and update endpoints accept `maxSkippedRuns` and `stopWhenResolved` on
+eligible schedules. Existing schedules keep their timing and default to continuing.
+Selecting a single named agent uses
+`metadata.agentSelection.active` and binds the owner’s saved agent. A deleted or renamed
+profile stops the launch before a different agent can take its place. Existing schedules
+without a binding retain their previous selection behavior.
+
+An opted-in scheduled run can end the wait only through its final report. The
+agent puts `WAIT_RESOLVED` on a line by itself before the evidence. The controller
+removes this line before storing the reply. The same transaction saves the report,
+pauses the schedule and clears its next run. The scheduler waits for an in-progress
+check before starting another. Manual runs, questions with buttons, failed turns,
+silent replies and expired leases cannot resolve the wait. Edits and newer launches
+invalidate the original run’s permission to pause.
+
+For skipping, the controller supplies a bounded list of future checks computed
+from the saved calendar. An agent with the scoped Instafy CLI can request
+`instafy automations defer --skip 1 --json` using one of these later positions.
+`POST /automations/current/defer` accepts only `{"skip":1}` with the chosen count and
+returns that count and the proposed `nextRunAt`. It accepts no owner, automation ID or
+date. The last valid request on that lease applies only on a successful quiet completion.
+A visible answer, failed run, replacement lease, concurrent owner edit, or later launch
+discards the pending request. Running a schedule manually gives no permission to skip.
+Agents without job CLI access, including local-engine turns, keep the fixed schedule.
+
 ## Starting from chat
 
 In the destination space, ask for the event you want. For example,
@@ -1125,7 +1235,7 @@ Like **Stop** in the chat, it also pauses a goal set in that thread. When the di
 within a few seconds whether a run is in progress, it says so, and you can delete all the same.
 
 The editor takes an interval in whole hours. When a repeat needs at least half of the prompts that
-Instafy AI includes each day, the editor says so, unless Octo runs on an AI of your own.
+Instafy AI includes each day, the editor says so, unless the selected agent uses your own AI subscription.
 
 A one-time automation that has run can still be renamed or reworded, which doesn't run it again. Once
 its time has passed there is no **Resume**: **Run now** starts it at once, and a new time in **Edit**

@@ -1,3 +1,4 @@
+import { showHumanInputCue } from "@instafy/browser-action-policy/humanInput";
 import type { WebContents } from "electron";
 
 import {
@@ -1029,6 +1030,7 @@ export async function highlightPersonalBrowserHumanInput(
     });
     if (selected.some((element) => !element)) return false;
     for (const previous of registry.humanInputHighlights || []) {
+      previous.cue?.remove();
       if (previous.element.style.outline === previous.appliedOutline) previous.element.style.outline = previous.outline;
       if (previous.element.style.outlineOffset === "3px") previous.element.style.outlineOffset = previous.offset;
     }
@@ -1039,6 +1041,7 @@ export async function highlightPersonalBrowserHumanInput(
       previous.appliedOutline = element.style.outline;
       return previous;
     });
+    (${showHumanInputCue.toString()})(registry.humanInputHighlights);
     return true;
   `));
 }
@@ -1046,6 +1049,7 @@ export async function highlightPersonalBrowserHumanInput(
 export async function clearPersonalBrowserHumanInput(webContents: WebContents): Promise<void> {
   await executeIsolated(webContents, buildPageScript({}, `
     for (const previous of registry.humanInputHighlights || []) {
+      previous.cue?.remove();
       if (previous.element.style.outline === previous.appliedOutline) previous.element.style.outline = previous.outline;
       if (previous.element.style.outlineOffset === "3px") previous.element.style.outlineOffset = previous.offset;
     }

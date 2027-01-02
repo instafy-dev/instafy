@@ -801,6 +801,49 @@ fn retry_delay(attempt: i32, jitter: f64) -> i64 {
     (base as f64 * (0.75 + jitter.clamp(0.0, 1.0) * 0.5)).ceil() as i64
 }
 
+// The last browser step is telemetry. Give the *existing final reply* a more
+// useful preview only for the person who started the job. No page, field,
+// account, job or run detail leaves this query. The two hosts expire a handoff
+// after ten minutes. A newer prompt (including auto-resume) or Stop ends it.
+// e and $2 are the delivery's notification event and recipient respectively.
+pub(crate) const BROWSER_PAUSE_SQL: &str = "
+    select browser.transport
+    from conversation_messages m
+    join agent_jobs j on j.id = substring(m.metadata->>'jobId' from
+         '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')::uuid
+      and j.run_id=m.run_id and j.conversation_id=m.conversation_id and j.project_id=m.project_id
+    cross join lateral (select lower(replace(btrim(coalesce(
+        j.payload #>> '{metadata,browserTransport}', j.payload #>> '{metadata,browser_transport}', ''
+    )), '_', '-')) as transport) browser
+    where m.id=substring(e.producer_key from
+         '^conversation[.]reply:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$')::uuid
+      and m.conversation_id=e.conversation_id and m.project_id=e.project_id
+      and m.role='assistant' and m.created_by is null and m.metadata->>'source'='agent'
+      and m.metadata->>'outcome'='succeeded' and j.outcome='succeeded'
+      and j.payload->>'user_id'=$2::uuid::text
+      and browser.transport in ('shared','desktop-personal')
+      and exists (
+        select 1 from conversation_messages p
+        where p.conversation_id=m.conversation_id and p.run_id=m.run_id and p.project_id=m.project_id
+          and p.created_at between statement_timestamp()-interval '10 minutes' and m.created_at
+          and p.role='assistant' and p.created_by is null and p.metadata->>'source'='agent'
+          and p.metadata->>'jobId'=j.id::text and p.metadata->>'messageType'='mcp_tool_call'
+          and p.metadata #>> '{details,server}' = case browser.transport
+            when 'shared' then 'instafy_shared_browser' else 'instafy_personal_browser' end
+          and ((p.metadata #>> '{details,tool}'='request_human_input'
+                and p.metadata #>> '{details,status}'='completed')
+            or (p.metadata #>> '{details,terminalConsent,state}'='blocked'
+                and p.metadata #>> '{details,terminalConsent,code}' in
+                  ('human_input_required','human_step_required','cookie_notice_required')))
+          and not exists (
+            select 1 from conversation_messages n
+            where n.conversation_id=p.conversation_id and n.created_at>p.created_at
+              -- The explicit lower bound keeps this an index range even in one long chat.
+              and n.created_at>statement_timestamp()-interval '10 minutes'
+              and (n.role='user' or (n.metadata->>'kind'='run_cancellation'
+                and n.metadata #> '{details,stopRequested}'='true'::jsonb
+                and (n.metadata #> '{details,runIds}') ? p.run_id::text))))";
+
 async fn dispatch_job(
     state: &AppState,
     job: Row,
@@ -816,7 +859,10 @@ async fn dispatch_job(
     let row = {
         let connection = state.pool.get().await?;
         connection.query_opt(
-            "select e.*, coalesce(s.hide_previews, true) as hide_previews,
+            &format!("select e.*, coalesce(s.hide_previews, true) as hide_previews,
+               case when e.event_name='conversation.reply' and not coalesce(s.hide_previews,true)
+                    and e.occurred_at > statement_timestamp()-interval '10 minutes'
+                 then ({BROWSER_PAUSE_SQL}) end as browser_pause,
                case $3 when 'web_push' then (select w.xmin::text from web_push_subscriptions w where w.id=$6 and w.user_id=$2)
                  when 'apns' then (select n.xmin::text from native_push_tokens n where n.id=$6 and n.user_id=$2) end as endpoint_version,
                notification_recipient_authorized(e.id, $2) as authorized,
@@ -825,7 +871,7 @@ async fn dispatch_job(
              left join notification_settings s on s.user_id = $2
              left join notification_preferences p on p.user_id = $2 and p.category = e.category and p.channel = $3
              where e.id = $1 and exists(select 1 from notification_delivery_jobs j
-               where j.id = $4 and j.status = 'leased' and j.lease_token = $5 and j.lease_until > clock_timestamp())",
+               where j.id = $4 and j.status = 'leased' and j.lease_token = $5 and j.lease_until > clock_timestamp())"),
             &[&event_id, &user, &channel, &id, &lease, &endpoint],
         ).await?
     };
@@ -841,10 +887,24 @@ async fn dispatch_job(
         } else if let Some(kind) =
             EventKind::parse(&row.get::<_, String>("event_name"), row.get("version"))
         {
-            let (title, body) = if row.get::<_, bool>("hide_previews") {
-                ("Instafy", "You have a new notification.")
-            } else {
-                kind.text()
+            let (title, body, browser_pause) = match row.get::<_, Option<&str>>("browser_pause") {
+                _ if row.get::<_, bool>("hide_previews") => {
+                    ("Instafy", "You have a new notification.", None)
+                }
+                Some("shared") => (
+                    "Octo paused",
+                    "Open Instafy's browser in this chat to continue.",
+                    Some("shared"),
+                ),
+                Some("desktop-personal") => (
+                    "Octo paused",
+                    "Continue in Instafy Desktop on the computer where you started.",
+                    Some("desktop-personal"),
+                ),
+                _ => {
+                    let (title, body) = kind.text();
+                    (title, body, None)
+                }
             };
             let live = matches!(kind, EventKind::PreviewInvited | EventKind::PreviewJoined);
             let alert = live
@@ -852,6 +912,7 @@ async fn dispatch_job(
                 .flatten();
             let payload = PushNotificationPayload {
                 alert,
+                browser_pause,
                 event_id,
                 account_id: user,
                 title: title.to_owned(),

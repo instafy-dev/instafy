@@ -49,10 +49,9 @@ import { observeBrowserRfbFrames } from "./browserSessionRfbFrame";
 import { browserSessionPageIsBlank } from "./browserSessionPages";
 import { BrowserExpandButton } from "./BrowserExpandButton";
 import {
-  BrowserHumanInputContinue,
+  BrowserHumanInputRow,
   BrowserHumanInputStatus,
   canLetOctoContinue,
-  sharedBrowserSignInNote,
 } from "./BrowserHumanInputControls";
 import { RemoteControlSurface } from "./RemoteControlSurface";
 import { useBrowserHumanInput } from "./useBrowserHumanInput";
@@ -1376,8 +1375,6 @@ export function BrowserSessionModal({
     pauseAskedRef.current = null;
   }
   const pauseAsked = pauseAskedRef.current === browserHumanInputOptions.identityKey;
-  // A sign-in in this browser stays in the space's one browser profile.
-  const signInNote = sharedBrowserSignInNote(spaceHasTeammates);
   // The pages the agent is reading while it holds this browser: its own tabs
   // and the tab its run is bound to. Take over there is the same action as
   // the toolbar's, and the origin's runtime-wide agent marker it ends covers
@@ -3618,7 +3615,7 @@ export function BrowserSessionModal({
   const pauseTurnEnding = effectiveAgentControlOwner !== null && pauseRequest !== null && !anotherChatTurn &&
     (controlOwner.kind !== "agent" || controlOwner.runId === pauseRequest.runId);
   // While a pause or take-over waits and Octo has let go, Let Octo continue
-  // sits in a row under the toolbar, which a narrow view folds into a menu.
+  // stays below the page, even when the toolbar folds into a menu.
   // A pause's row shows from the pause, while its turn ends.
   const humanInputRowShown = !shouldCollapseDocked && Boolean(humanInputIdentityKey) &&
     browserHumanInputState.active && (effectiveAgentControlOwner === null || pauseTurnEnding);
@@ -3744,21 +3741,6 @@ export function BrowserSessionModal({
           error={humanInputIdentityKey ? null : browserHumanInputState.error}
           onTakeOver={() => void browserHumanInputState.takeOver()}
         />
-      ) : null}
-      {humanInputRowShown && (browserHumanInputState.request || humanInputCanContinue) ? (
-        // Outside the toolbar, which a narrow view folds into a menu: the
-        // person reads the note before they sign in, and lets Octo continue
-        // from here at every width.
-        <div className="flex shrink-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 border-b border-slate-200 px-3 py-1 dark:border-slate-800"
-          data-browser-session-safe-zone="true" data-testid="browser-human-input-row">
-          {browserHumanInputState.request && browserHumanInputState.request.kind !== "cookies" ? (
-            <Text as="p" variant="caption" tone="muted" role="status" className="min-w-0 flex-1"
-              data-testid="browser-human-input-sign-in-note">
-              {signInNote}
-            </Text>
-          ) : null}
-          <BrowserHumanInputContinue {...browserHumanInputOptions} state={browserHumanInputState} turnEnding={pauseTurnEnding} />
-        </div>
       ) : null}
       <div
         key="shared-browser-viewport"
@@ -3981,6 +3963,10 @@ export function BrowserSessionModal({
           ) : null}
         </div>
       </div>
+      {humanInputRowShown && (browserHumanInputState.request || humanInputCanContinue) ? (
+        <BrowserHumanInputRow {...browserHumanInputOptions} state={browserHumanInputState}
+          waitingForInput={pauseAsked} turnEnding={pauseTurnEnding} spaceHasTeammates={spaceHasTeammates} />
+      ) : null}
     </div>
   );
 

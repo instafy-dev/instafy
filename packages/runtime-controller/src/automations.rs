@@ -30,8 +30,12 @@ pub(crate) mod assignment;
 pub(crate) mod command;
 #[path = "automation_connections.rs"]
 mod connections;
+#[path = "automation_deferral.rs"]
+pub(crate) mod deferral;
 #[path = "automation_offer.rs"]
 pub(crate) mod offer;
+#[path = "automation_selection.rs"]
+pub(crate) mod selection;
 #[path = "support_subscription.rs"]
 pub(crate) mod subscription;
 #[path = "support_automation.rs"]
@@ -95,6 +99,10 @@ struct CreateAutomationBody {
     #[serde(default)]
     silent_when_nothing_to_report: bool,
     #[serde(default)]
+    max_skipped_runs: i32,
+    #[serde(default)]
+    stop_when_resolved: bool,
+    #[serde(default)]
     result_visibility: Option<String>,
 }
 
@@ -131,6 +139,8 @@ struct UpdateAutomationBody {
     status: Option<String>,
     #[serde(default)]
     silent_when_nothing_to_report: Option<bool>,
+    max_skipped_runs: Option<i32>,
+    stop_when_resolved: Option<bool>,
     #[serde(default)]
     result_visibility: Option<String>,
 }
@@ -153,6 +163,8 @@ impl UpdateAutomationBody {
             || self.runtime_mode.is_some()
             || self.runtime_provider.is_some()
             || self.silent_when_nothing_to_report.is_some()
+            || self.max_skipped_runs.is_some()
+            || self.stop_when_resolved.is_some()
             || self.result_visibility.is_some()
     }
 
@@ -165,6 +177,8 @@ impl UpdateAutomationBody {
             && self.runtime_mode.is_none()
             && self.runtime_provider.is_none()
             && self.silent_when_nothing_to_report.is_none()
+            && self.max_skipped_runs.is_none()
+            && self.stop_when_resolved.is_none()
             && self.result_visibility.is_none()
     }
 
@@ -225,6 +239,8 @@ struct AutomationPayload {
     runtime_mode: String,
     runtime_provider: Option<String>,
     silent_when_nothing_to_report: bool,
+    max_skipped_runs: i32,
+    stop_when_resolved: bool,
     result_visibility: String,
     conversation_id: Option<String>,
     status: String,
@@ -256,6 +272,8 @@ struct AutomationRecord {
     runtime_mode: String,
     runtime_provider: Option<String>,
     silent_when_nothing_to_report: bool,
+    max_skipped_runs: i32,
+    stop_when_resolved: bool,
     result_visibility: String,
     conversation_id: Option<Uuid>,
     status: String,
@@ -268,6 +286,10 @@ struct AutomationRecord {
 }
 
 impl AutomationRecord {
+    fn adaptive(&self) -> bool {
+        self.max_skipped_runs > 0 || self.stop_when_resolved
+    }
+
     fn dispatch_prompt(&self) -> &str {
         if self.mode != MODE_SPACE_REVIEW {
             return &self.prompt_text;
@@ -383,6 +405,8 @@ fn normalize_metadata(raw: Option<JsonValue>) -> Result<JsonValue, (StatusCode, 
                 ));
             }
             map.remove(MADE_BY_AN_AGENTS_JOB_KEY);
+            map.remove(selection::PIN);
+            deferral::clear_grants(&mut map);
             Ok(JsonValue::Object(map))
         }
         Some(_) => Err(bad_request("metadata must be a JSON object")),
@@ -585,6 +609,8 @@ fn row_to_record(row: &tokio_postgres::Row) -> AutomationRecord {
         runtime_mode: row.get("runtime_mode"),
         runtime_provider: row.get("runtime_provider"),
         silent_when_nothing_to_report: row.get("silent_when_nothing_to_report"),
+        max_skipped_runs: row.get("max_skipped_runs"),
+        stop_when_resolved: row.get("stop_when_resolved"),
         result_visibility: row.get("result_visibility"),
         conversation_id: row.get("conversation_id"),
         status: row.get("status"),
@@ -617,6 +643,7 @@ fn record_to_payload(
 ) -> AutomationPayload {
     if let Some(map) = record.metadata.as_object_mut() {
         map.remove(subscription::PIN);
+        map.remove(selection::PIN);
     }
     AutomationPayload {
         support_intake,
@@ -637,6 +664,8 @@ fn record_to_payload(
         runtime_mode: record.runtime_mode,
         runtime_provider: record.runtime_provider,
         silent_when_nothing_to_report: record.silent_when_nothing_to_report,
+        max_skipped_runs: record.max_skipped_runs,
+        stop_when_resolved: record.stop_when_resolved,
         result_visibility: record.result_visibility,
         conversation_id: record.conversation_id.map(|value| value.to_string()),
         status: record.status,
@@ -652,6 +681,7 @@ fn record_to_payload(
 pub(crate) fn router() -> Router<AppState> {
     Router::new()
         .merge(connections::router())
+        .route("/automations/current/defer", post(deferral::request))
         .route(
             "/projects/:project_id/automations",
             get(list_project_automations).post(create_project_automation),
@@ -741,7 +771,7 @@ async fn run_claimed(state: &AppState, claimed: Vec<AutomationRecord>) -> anyhow
     for record in claimed {
         let state = state.clone();
         join_set.spawn(async move {
-            if let Err(error) = execute_automation_once(&state, &record).await {
+            if let Err(error) = execute_automation_once(&state, &record, Launch::Scheduled).await {
                 warn!(
                     automation_id = %record.id,
                     project_id = %record.project_id,
@@ -776,7 +806,9 @@ async fn claim_due_automations(state: &AppState) -> anyhow::Result<Vec<Automatio
                  and next_run_at is not null
                  and next_run_at <= now()
                  and (locked_until is null or locked_until <= now())
-                 and (mode <> 'space_review' or not exists (select 1 from agent_jobs j where j.conversation_id=automations.conversation_id and j.status in ('queued','leased')))
+                 and ((mode <> 'space_review' and not stop_when_resolved) or not exists (
+                     select 1 from agent_jobs j where j.conversation_id=automations.conversation_id and j.status in ('queued','leased')
+                 ))
                  and exists (select 1 from projects p where p.id = automations.project_id and p.status <> 'deleted')
                order by next_run_at asc
                limit $2
@@ -798,6 +830,8 @@ async fn claim_due_automations(state: &AppState) -> anyhow::Result<Vec<Automatio
                        runtime_mode,
                        runtime_provider,
                        silent_when_nothing_to_report,
+                       max_skipped_runs,
+                       stop_when_resolved,
                        result_visibility,
                        mode,
                        conversation_id,
@@ -840,9 +874,15 @@ where
         .await
 }
 
+enum Launch {
+    Scheduled,
+    Manual,
+}
+
 async fn execute_automation_once(
     state: &AppState,
     record: &AutomationRecord,
+    launch: Launch,
 ) -> anyhow::Result<()> {
     let now = Utc::now();
     let (next_run_at, status_override) = if record.schedule_kind == "once" {
@@ -862,21 +902,26 @@ async fn execute_automation_once(
         )
     };
 
-    if let Err((status, Json(api_error))) = authorize_automation_execution(state, record).await {
+    let fail = |failure| {
         finalize_automation_attempt(
             state,
             record,
             now,
             next_run_at,
             status_override,
-            Some(AutomationLaunchFailure::from_api_error(status, api_error)),
+            Some(failure),
+            None,
         )
-        .await?;
-        return Ok(());
+    };
+
+    if let Err((status, Json(api_error))) = authorize_automation_execution(state, record).await {
+        return fail(AutomationLaunchFailure::from_api_error(status, api_error)).await;
     }
 
     let mut metadata = record.metadata.clone();
     let execution_mode = if let JsonValue::Object(map) = &mut metadata {
+        map.remove(selection::PIN);
+        deferral::clear_grants(map);
         let automation_meta = json!({
             "id": record.id.to_string(),
             "name": record.name.clone(),
@@ -908,20 +953,12 @@ async fn execute_automation_once(
         .await
         .map_err(|(_, Json(error))| anyhow::anyhow!(error.message))?
     {
-        finalize_automation_attempt(
-            state,
-            record,
-            now,
-            next_run_at,
-            status_override,
-            Some(AutomationLaunchFailure::minted(
-                "An agent made this automation, so it doesn't run on Claude Code. Open it in \
+        return fail(AutomationLaunchFailure::minted(
+            "An agent made this automation, so it doesn't run on Claude Code. Open it in \
                  Automations and save it yourself to run it there.",
-                CODE_CLAUDE_CODE_AGENT_MADE,
-            )),
-        )
-        .await?;
-        return Ok(());
+            CODE_CLAUDE_CODE_AGENT_MADE,
+        ))
+        .await;
     }
 
     // A run whose every agent is a Claude Code agent needs no runtime of the
@@ -938,6 +975,14 @@ async fn execute_automation_once(
         &metadata,
     )
     .await?;
+    // A saved profile can switch engines between checks.
+    if record.stop_when_resolved && runs_on_claude_code {
+        return fail(AutomationLaunchFailure::from_api_error(
+            StatusCode::BAD_REQUEST,
+            ApiError::new(selection::UNSUPPORTED_RESOLUTION),
+        ))
+        .await;
+    }
     let may_wait_for_a_computer = runs_on_claude_code
         || crate::claude_code_lane::selects_a_claude_code_agent(
             &*state.pool.get().await?,
@@ -951,8 +996,16 @@ async fn execute_automation_once(
             if crate::claude_code_lane::a_turn_waits_in(state, &conversation_id, &record.user_id)
                 .await?
             {
-                finalize_automation_attempt(state, record, now, next_run_at, status_override, None)
-                    .await?;
+                finalize_automation_attempt(
+                    state,
+                    record,
+                    now,
+                    next_run_at,
+                    status_override,
+                    None,
+                    None,
+                )
+                .await?;
                 return Ok(());
             }
         }
@@ -980,33 +1033,16 @@ async fn execute_automation_once(
                     &runtime_provider,
                     provider_is_self_hosted,
                 ) {
-                    finalize_automation_attempt(
-                        state,
-                        record,
-                        now,
-                        next_run_at,
-                        status_override,
-                        Some(AutomationLaunchFailure::minted(
-                            "Hosted automations require a controller-managed runtime provider",
-                            CODE_HOSTED_PROVIDER_UNSUPPORTED,
-                        )),
-                    )
-                    .await?;
-                    return Ok(());
+                    return fail(AutomationLaunchFailure::minted(
+                        "Hosted automations require a controller-managed runtime provider",
+                        CODE_HOSTED_PROVIDER_UNSUPPORTED,
+                    ))
+                    .await;
                 }
                 match launch_automation_runtime(state, record, Some(runtime_provider)).await {
                     Ok(runtime_id) => Some(runtime_id),
                     Err(failure) => {
-                        finalize_automation_attempt(
-                            state,
-                            record,
-                            now,
-                            next_run_at,
-                            status_override,
-                            Some(failure),
-                        )
-                        .await?;
-                        return Ok(());
+                        return fail(failure).await;
                     }
                 }
             }
@@ -1021,16 +1057,7 @@ async fn execute_automation_once(
                 {
                     Ok(runtime_id) => runtime_id,
                     Err(error) => {
-                        finalize_automation_attempt(
-                            state,
-                            record,
-                            now,
-                            next_run_at,
-                            status_override,
-                            Some(machines_unknown_failure(&error)),
-                        )
-                        .await?;
-                        return Ok(());
+                        return fail(machines_unknown_failure(&error)).await;
                     }
                 };
                 if let Some(runtime_id) = viable_runtime_id {
@@ -1044,35 +1071,18 @@ async fn execute_automation_once(
                     if let Some(message) =
                         no_live_self_hosted_runtime_error(provider_is_self_hosted)
                     {
-                        finalize_automation_attempt(
-                            state,
-                            record,
-                            now,
-                            next_run_at,
-                            status_override,
-                            Some(AutomationLaunchFailure::minted(
-                                message,
-                                CODE_SELF_HOSTED_RUNTIME_OFFLINE,
-                            )),
-                        )
-                        .await?;
-                        return Ok(());
+                        return fail(AutomationLaunchFailure::minted(
+                            message,
+                            CODE_SELF_HOSTED_RUNTIME_OFFLINE,
+                        ))
+                        .await;
                     }
                     match launch_automation_runtime(state, record, record.runtime_provider.clone())
                         .await
                     {
                         Ok(runtime_id) => Some(runtime_id),
                         Err(failure) => {
-                            finalize_automation_attempt(
-                                state,
-                                record,
-                                now,
-                                next_run_at,
-                                status_override,
-                                Some(failure),
-                            )
-                            .await?;
-                            return Ok(());
+                            return fail(failure).await;
                         }
                     }
                 }
@@ -1111,6 +1121,19 @@ async fn execute_automation_once(
             .or_insert(JsonValue::Bool(execution_mode != "plan_only"));
     }
 
+    // A manual run has the same management restrictions but cannot change the schedule.
+    let mut grant = false;
+    if record.adaptive() && record.support_claim.is_none() {
+        let slots = match (launch, next_run_at) {
+            (Launch::Scheduled, Some(first)) => deferral::slots(record, first),
+            _ => Vec::new(),
+        };
+        grant = !slots.is_empty();
+        if grant && record.stop_when_resolved {
+            request_metadata[deferral::RESOLVE] = json!(true);
+        }
+        request_metadata[deferral::MARKER] = json!(slots);
+    }
     if record.mode == MODE_SPACE_REVIEW {
         // The schedule is the clock for this review. A saved client timestamp
         // belongs to the turn that created it, which may have been months ago.
@@ -1173,6 +1196,7 @@ async fn execute_automation_once(
         research_agent_id: None,
         research_partner: None,
         allow_silent_automation_decline: record.silent_when_nothing_to_report,
+        automation_agent_id: selection::pinned_agent(&record.metadata),
         allow_internal_review: record.mode == MODE_SPACE_REVIEW,
         trigger: None,
         grant_ids: Vec::new(),
@@ -1200,16 +1224,7 @@ async fn execute_automation_once(
                 response = crate::dispatch::process_dispatch_prompt(state, &context, request).await;
             }
             Err(failure) => {
-                finalize_automation_attempt(
-                    state,
-                    record,
-                    now,
-                    next_run_at,
-                    status_override,
-                    Some(failure),
-                )
-                .await?;
-                return Ok(());
+                return fail(failure).await;
             }
         }
     }
@@ -1233,19 +1248,19 @@ async fn execute_automation_once(
                     }
                 }
             }
-            finalize_automation_attempt(state, record, now, next_run_at, status_override, None)
-                .await?;
-        }
-        Err((status, Json(api_error))) => {
             finalize_automation_attempt(
                 state,
                 record,
                 now,
                 next_run_at,
                 status_override,
-                Some(AutomationLaunchFailure::from_api_error(status, api_error)),
+                None,
+                result.job_id.filter(|_| grant && result.job_ids.is_none()),
             )
             .await?;
+        }
+        Err((status, Json(api_error))) => {
+            fail(AutomationLaunchFailure::from_api_error(status, api_error)).await?;
         }
     }
 
@@ -1294,6 +1309,8 @@ async fn authorize_automation_execution(
         )
         .await?;
         crate::conversations::require_internal_review_anchor(&transaction, &id).await?;
+    } else {
+        selection::verify(&transaction, record).await?;
     }
     crate::dispatch::check_automation_ai_policy(
         &transaction,
@@ -1349,6 +1366,7 @@ async fn finalize_automation_attempt(
     next_run_at: Option<DateTime<Utc>>,
     status_override: Option<&str>,
     failure: Option<AutomationLaunchFailure>,
+    deferrable_job: Option<Uuid>,
 ) -> anyhow::Result<()> {
     if let Some(claim) = record.support_claim {
         // Successful dispatch already finalized in the job transaction.
@@ -1386,6 +1404,7 @@ async fn finalize_automation_attempt(
         .execute(
             "update automations
              set locked_until = null,
+                 deferrable_job_id = case when updated_at = $16 then $17::uuid end,
                  last_run_at = $2,
                  next_run_at = case when
                    (schedule_kind, run_at, interval_hours, by_day, by_hour, by_minute, timezone, status, next_run_at)
@@ -1414,6 +1433,8 @@ async fn finalize_automation_attempt(
                 &record.status,
                 &record.next_run_at,
                 &record.locked_until,
+                &record.updated_at,
+                &deferrable_job,
             ],
         )
         .await?;
@@ -1800,6 +1821,8 @@ async fn list_project_automations(
 	                    runtime_mode,
 	                    runtime_provider,
 	                    silent_when_nothing_to_report,
+	                    max_skipped_runs,
+	                    stop_when_resolved,
 	                    result_visibility,
 	                    mode,
 	                    conversation_id,
@@ -1893,6 +1916,8 @@ async fn get_automation(
                     runtime_mode,
                     runtime_provider,
                     silent_when_nothing_to_report,
+                    max_skipped_runs,
+                    stop_when_resolved,
                     result_visibility,
                     mode,
                     conversation_id,
@@ -2019,6 +2044,15 @@ async fn create_project_automation(
         return Err(bad_request("space_review results must remain private"));
     }
     let silent_when_nothing_to_report = is_review || body.silent_when_nothing_to_report;
+    deferral::validate(
+        body.max_skipped_runs,
+        body.stop_when_resolved,
+        &mode,
+        &schedule_kind,
+        &result_visibility,
+        silent_when_nothing_to_report,
+        &metadata,
+    )?;
 
     let now = Utc::now();
 
@@ -2099,15 +2133,15 @@ async fn create_project_automation(
         .await
         .map_err(|error| internal_error(format!("failed to start transaction: {error}")))?;
 
-    let active_job = authorize_active_job_if_scoped(
-        &transaction,
-        &state,
-        &context,
-        ActiveJobProjectAccess::Write,
-    )
-    .await?;
+    let active_job = deferral::authorize_management(&transaction, &state, &context).await?;
     if let Some(active_job) = active_job.as_ref() {
         active_job.ensure_project_id(&project_id)?;
+        deferral::require_user_turn(
+            &transaction,
+            active_job,
+            body.max_skipped_runs > 0 || body.stop_when_resolved,
+        )
+        .await?;
     }
     let access_context = active_job
         .as_ref()
@@ -2128,6 +2162,31 @@ async fn create_project_automation(
     // should its agent move there. A job's token can change no automation's
     // prompt or agents, only its schedule or status.
     let mut metadata = metadata;
+    if !is_review && !event_draft {
+        // A private check belongs to the agent the person asked. If the job
+        // omitted a selection, bind its own profile through the usual owner
+        // check. A renamed or recycled handle must never pick a new agent.
+        let inherited = active_job
+            .as_ref()
+            .and_then(|job| job.current_agent.as_ref())
+            .filter(|(_, handle)| {
+                handle != "octo"
+                    && metadata.get("agentSelection").is_none()
+                    && deferral::eligible(
+                        &mode,
+                        &schedule_kind,
+                        &result_visibility,
+                        silent_when_nothing_to_report,
+                    )
+            });
+        if let Some((_, handle)) = inherited {
+            metadata["agentSelection"] = json!({"active":[handle]});
+        }
+        selection::bind(&transaction, user_id, &mut metadata, None).await?;
+        if inherited.is_some_and(|(id, _)| selection::pinned_agent(&metadata) != Some(*id)) {
+            return Err(selection::unavailable());
+        }
+    }
     if active_job.is_some() {
         if crate::claude_code_lane::selects_a_claude_code_agent(&transaction, user_id, &metadata)
             .await?
@@ -2137,6 +2196,8 @@ async fn create_project_automation(
         if let Some(map) = metadata.as_object_mut() {
             map.insert(MADE_BY_AN_AGENTS_JOB_KEY.to_string(), JsonValue::Bool(true));
         }
+    } else if body.stop_when_resolved {
+        selection::require_resolution_support(&transaction, user_id, &metadata).await?;
     }
 
     let automation_id = Uuid::new_v4();
@@ -2257,7 +2318,9 @@ async fn create_project_automation(
 	                 run_at,
 	                 next_run_at,
 	                 result_visibility,
-	                 mode
+	                 mode,
+	                 max_skipped_runs,
+	                 stop_when_resolved
 	             ) values (
 	                 $1,
 	                 $2,
@@ -2279,7 +2342,9 @@ async fn create_project_automation(
 	                 $18,
 	                 $19,
 	                 $20,
-	                 $21
+	                 $21,
+	                 $22,
+	                 $23
 	             )
 	             returning id,
 	                       project_id,
@@ -2297,6 +2362,8 @@ async fn create_project_automation(
                        runtime_mode,
                        runtime_provider,
                        silent_when_nothing_to_report,
+                       max_skipped_runs,
+                       stop_when_resolved,
                        result_visibility,
                        mode,
                        conversation_id,
@@ -2329,6 +2396,8 @@ async fn create_project_automation(
                 &next_run_at,
                 &result_visibility,
                 &mode,
+                &body.max_skipped_runs,
+                &body.stop_when_resolved,
             ],
         )
         .await
@@ -2429,13 +2498,7 @@ async fn update_automation(
         .await
         .map_err(|error| internal_error(format!("failed to start transaction: {error}")))?;
 
-    let active_job = authorize_active_job_if_scoped(
-        &transaction,
-        &state,
-        &context,
-        ActiveJobProjectAccess::Write,
-    )
-    .await?;
+    let active_job = deferral::authorize_management(&transaction, &state, &context).await?;
     if let Some(active_job) = active_job.as_ref() {
         if !body.is_schedule_or_status_only() {
             return Err(crate::forbidden(
@@ -2486,6 +2549,8 @@ async fn update_automation(
 	                    runtime_mode,
 	                    runtime_provider,
 	                    silent_when_nothing_to_report,
+	                    max_skipped_runs,
+	                    stop_when_resolved,
 	                    result_visibility,
 	                    mode,
 	                    conversation_id,
@@ -2510,6 +2575,7 @@ async fn update_automation(
     let existing_record = row_to_record(&existing);
     if let Some(active_job) = active_job.as_ref() {
         active_job.ensure_project_id(&existing_record.project_id)?;
+        deferral::require_user_turn(&transaction, active_job, existing_record.adaptive()).await?;
     }
     if !can_access_owned_automation(
         existing_record.user_id,
@@ -2583,7 +2649,22 @@ async fn update_automation(
     };
 
     let mut metadata = match body.metadata {
-        Some(value) => normalize_metadata(Some(value))?,
+        Some(value) => {
+            let mut value = normalize_metadata(Some(value))?;
+            if existing_record.mode == MODE_PROMPT
+                && !event_triggered
+                && existing_record.schedule_kind != EVENT_DRAFT
+            {
+                selection::bind(
+                    &transaction,
+                    existing_record.user_id,
+                    &mut value,
+                    Some(&existing_record.metadata),
+                )
+                .await?;
+            }
+            value
+        }
         None => existing_record.metadata.clone(),
     };
     // Saving a form replaces the user's metadata, never the operator's pin.
@@ -2701,6 +2782,34 @@ async fn update_automation(
         Some(value) => normalize_result_visibility(Some(value))?,
         None => existing_record.result_visibility.clone(),
     };
+    let eligible = deferral::eligible(
+        &existing_record.mode,
+        &schedule_kind,
+        &result_visibility,
+        silent_when_nothing_to_report,
+    );
+    let max_skipped_runs = body.max_skipped_runs.unwrap_or(if eligible {
+        existing_record.max_skipped_runs
+    } else {
+        0
+    });
+    let stop_when_resolved = body
+        .stop_when_resolved
+        .unwrap_or(eligible && existing_record.stop_when_resolved);
+    deferral::validate(
+        max_skipped_runs,
+        stop_when_resolved,
+        &existing_record.mode,
+        &schedule_kind,
+        &result_visibility,
+        silent_when_nothing_to_report,
+        &metadata,
+    )?;
+    if (max_skipped_runs > 0 || stop_when_resolved) && event_triggered {
+        return Err(bad_request(
+            "Event automations cannot change their own schedules",
+        ));
+    }
     connections::guard_change(
         &transaction,
         automation_id,
@@ -2733,6 +2842,17 @@ async fn update_automation(
         || run_at != existing_record.run_at;
     let status_changed = status != existing_record.status;
 
+    // Recheck on opt-in, agent change or resume. An owner must still be able
+    // to pause or revoke the option if the agent has since switched engines.
+    if stop_when_resolved
+        && (!existing_record.stop_when_resolved
+            || metadata.get("agentSelection") != existing_record.metadata.get("agentSelection")
+            || (status_changed && status == "active"))
+    {
+        selection::require_resolution_support(&transaction, existing_record.user_id, &metadata)
+            .await?;
+    }
+
     let now = Utc::now();
     let next_run_at = if schedule_kind == EVENT_DRAFT || event_triggered {
         None
@@ -2754,6 +2874,33 @@ async fn update_automation(
                 timezone.as_str(),
             )),
         }
+    } else if status == "active" && max_skipped_runs < existing_record.max_skipped_runs {
+        // Withdrawing permission must also undo a previous long deferral.
+        existing_record.next_run_at.map(|next| {
+            if schedule_kind == "hourly" {
+                // Step back along the original interval, preserving its phase.
+                let interval = ChronoDuration::hours(i64::from(interval_hours.unwrap_or(1)));
+                let mut at = next;
+                for _ in 0..existing_record.max_skipped_runs {
+                    let Some(previous) = at.checked_sub_signed(interval).filter(|t| *t > now)
+                    else {
+                        break;
+                    };
+                    at = previous;
+                }
+                at
+            } else {
+                next.min(compute_next_run_at(
+                    now,
+                    &schedule_kind,
+                    interval_hours,
+                    &by_day,
+                    by_hour,
+                    by_minute,
+                    &timezone,
+                ))
+            }
+        })
     } else if schedule_kind == "once" && run_at_is_set {
         run_at
     } else {
@@ -2804,6 +2951,9 @@ async fn update_automation(
 	                 next_run_at = $15,
 	                 silent_when_nothing_to_report = $16,
 	                 result_visibility = $17,
+	                 max_skipped_runs = $19,
+	                 stop_when_resolved = $20,
+	                 deferrable_job_id = null,
 	                 updated_at = now()
 	             where id = $1
 	             returning id,
@@ -2822,6 +2972,8 @@ async fn update_automation(
                        runtime_mode,
                        runtime_provider,
                        silent_when_nothing_to_report,
+                       max_skipped_runs,
+                       stop_when_resolved,
                        result_visibility,
                        mode,
                        conversation_id,
@@ -2852,6 +3004,8 @@ async fn update_automation(
                 &silent_when_nothing_to_report,
                 &result_visibility,
                 &crate::auth::require_user_session(&context).ok(),
+                &max_skipped_runs,
+                &stop_when_resolved,
             ],
         )
         .await
@@ -2890,13 +3044,7 @@ async fn delete_automation(
         .await
         .map_err(|error| internal_error(format!("failed to start transaction: {error}")))?;
 
-    let active_job = authorize_active_job_if_scoped(
-        &transaction,
-        &state,
-        &context,
-        ActiveJobProjectAccess::Write,
-    )
-    .await?;
+    let active_job = deferral::authorize_management(&transaction, &state, &context).await?;
     let access_context = active_job
         .as_ref()
         .map(ActiveJobAuthorization::subject_context)
@@ -2907,7 +3055,7 @@ async fn delete_automation(
 
     let row = transaction
         .query_opt(
-            "select project_id, user_id, schedule_kind from automations where id = $1 for update",
+            "select project_id, user_id, schedule_kind, max_skipped_runs, stop_when_resolved from automations where id = $1 for update",
             &[&automation_id],
         )
         .await
@@ -2921,6 +3069,12 @@ async fn delete_automation(
     let owner_id: Uuid = row.get("user_id");
     if let Some(active_job) = active_job.as_ref() {
         active_job.ensure_project_id(&project_id)?;
+        deferral::require_user_turn(
+            &transaction,
+            active_job,
+            row.get::<_, i32>("max_skipped_runs") > 0 || row.get("stop_when_resolved"),
+        )
+        .await?;
     }
     if !can_access_owned_automation(
         owner_id,
@@ -2974,13 +3128,7 @@ async fn run_automation_now(
         .await
         .map_err(|error| internal_error(format!("failed to start transaction: {error}")))?;
 
-    let active_job = authorize_active_job_if_scoped(
-        &transaction,
-        &state,
-        &context,
-        ActiveJobProjectAccess::Write,
-    )
-    .await?;
+    let active_job = deferral::authorize_management(&transaction, &state, &context).await?;
     let access_context = active_job
         .as_ref()
         .map(ActiveJobAuthorization::subject_context)
@@ -3007,6 +3155,8 @@ async fn run_automation_now(
 	                    runtime_mode,
 	                    runtime_provider,
 	                    silent_when_nothing_to_report,
+	                    max_skipped_runs,
+	                    stop_when_resolved,
 	                    result_visibility,
 	                    mode,
 	                    conversation_id,
@@ -3031,6 +3181,7 @@ async fn run_automation_now(
     let record = row_to_record(&row);
     if let Some(active_job) = active_job.as_ref() {
         active_job.ensure_project_id(&record.project_id)?;
+        deferral::require_user_turn(&transaction, active_job, record.adaptive()).await?;
     }
     if !can_access_owned_automation(
         record.user_id,
@@ -3060,13 +3211,17 @@ async fn run_automation_now(
         ));
     }
     connections::guard_change(&transaction, automation_id, &context, false).await?;
-    if record.mode == MODE_SPACE_REVIEW {
+    if record.mode == MODE_SPACE_REVIEW || record.stop_when_resolved {
         let pending: bool = transaction.query_one("select exists(select 1 from agent_jobs where conversation_id=$1 and status in ('queued','leased'))", &[&record.conversation_id]).await
-            .map_err(|e| internal_error(format!("failed to check pending review: {e}")))?.get(0);
+            .map_err(|e| internal_error(format!("failed to check pending run: {e}")))?.get(0);
         if pending || record.locked_until.is_some_and(|until| until > Utc::now()) {
             return Err((
                 StatusCode::CONFLICT,
-                Json(ApiError::new("This space review is already running.")),
+                Json(ApiError::new(if record.stop_when_resolved {
+                    "This check is already running."
+                } else {
+                    "This space review is already running."
+                })),
             ));
         }
     }
@@ -3098,7 +3253,7 @@ async fn run_automation_now(
     // Opportunistic: execute immediately in the background so UI feels responsive.
     let state_clone = state.clone();
     tokio::spawn(async move {
-        if let Err(error) = execute_automation_once(&state_clone, &record).await {
+        if let Err(error) = execute_automation_once(&state_clone, &record, Launch::Manual).await {
             warn!(automation_id = %automation_id, ?error, "automation manual run failed");
         }
     });
@@ -3379,6 +3534,8 @@ mod tests {
             runtime_mode: "auto".to_string(),
             runtime_provider: None,
             silent_when_nothing_to_report: false,
+            max_skipped_runs: 0,
+            stop_when_resolved: false,
             result_visibility: RESULT_VISIBILITY_TEAM.to_string(),
             conversation_id: None,
             status: "active".to_string(),

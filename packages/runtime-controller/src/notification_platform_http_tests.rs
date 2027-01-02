@@ -52,6 +52,171 @@ impl crate::notification_platform::NotificationTransport for SimulatedTransport 
 }
 
 #[tokio::test]
+async fn durable_notification_browser_wait_only_changes_the_initiators_current_reply_preview(
+) -> anyhow::Result<()> {
+    use crate::notifications::DeliveryDisposition::Success;
+    let pool = require_origin_test_pool("browser reply previews").await?;
+    let state = build_test_state(
+        pool.clone(),
+        build_app_config(
+            test_origin_private_key(),
+            test_origin_public_key(),
+            "browser-reply",
+        ),
+    );
+    let (owner, actor, project, chat) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    for user in [owner, actor] {
+        ensure_test_user(&pool, &user).await?;
+        let db = pool.get().await?;
+        db.execute("insert into web_push_subscriptions(user_id,endpoint,p256dh,auth) values($1,$2,'test','test')",
+            &[&user, &format!("https://push.example.invalid/{user}")]).await?;
+        db.execute(
+            "insert into notification_settings(user_id,hide_previews) values($1,false)",
+            &[&user],
+        )
+        .await?;
+    }
+    let db = pool.get().await?;
+    db.execute("insert into projects(id,owner_user_id,name,project_type,status) values($1,$2,'Test','customer','active')", &[&project,&owner]).await?;
+    db.execute(
+        "insert into project_memberships(project_id,user_id,role) values($1,$2,'builder')",
+        &[&project, &actor],
+    )
+    .await?;
+    db.execute(
+        "insert into conversations(id,project_id,created_by,visibility) values($1,$2,$3,'private')",
+        &[&chat, &project, &owner],
+    )
+    .await?;
+    db.execute("insert into conversation_participants(conversation_id,user_id,role,added_by) values($1,$2,'member',$3)", &[&chat,&actor,&owner]).await?;
+    drop(db);
+    for case in [
+        "shared",
+        "personal",
+        "personal_alias",
+        "cookies",
+        "auto",
+        "unrelated",
+        "continued",
+        "stopped",
+        "expired",
+        "hidden",
+    ] {
+        let (run, job) = (Uuid::new_v4(), Uuid::new_v4());
+        let (metadata, server) = match case {
+            "personal" => (
+                json!({"browserTransport":"desktop-personal"}),
+                "instafy_personal_browser",
+            ),
+            "personal_alias" => (
+                json!({"browser_transport":" DESKTOP_PERSONAL "}),
+                "instafy_personal_browser",
+            ),
+            _ => (
+                json!({"browserTransport":"shared"}),
+                "instafy_shared_browser",
+            ),
+        };
+        let details = match case {
+            "cookies" => {
+                json!({"server":server,"tool":"click","terminalConsent":{"state":"blocked","code":"cookie_notice_required"}})
+            }
+            "auto" => json!({"server":server,"tool":"click","status":"completed"}),
+            "unrelated" => {
+                json!({"server":"other","tool":"request_human_input","status":"completed"})
+            }
+            _ => json!({"server":server,"tool":"request_human_input","status":"completed"}),
+        };
+        let db = pool.get().await?;
+        db.execute("insert into runs(id,project_id,conversation_id,run_type,status) values($1,$2,$3,'prompt','success')",
+            &[&run,&project,&chat]).await?;
+        db.execute(
+            "insert into agent_jobs(id,project_id,conversation_id,run_id,status,outcome,payload)
+            values($1,$2,$3,$4,'completed','succeeded',$5)",
+            &[
+                &job,
+                &project,
+                &chat,
+                &run,
+                &PgJson(json!({"user_id":actor,"metadata":metadata})),
+            ],
+        )
+        .await?;
+        db.execute("insert into conversation_messages(id,project_id,conversation_id,run_id,role,content,metadata,created_at)
+            values($1,$2,$3,$4,'assistant','private step',$5,now()-case when $6 then interval '11 minutes' else interval '0 seconds' end)",
+            &[&Uuid::new_v4(),&project,&chat,&run,&PgJson(json!({"jobId":job,"source":"agent","kind":"update",
+                "messageType":"mcp_tool_call","details":details})),&(case=="expired")]).await?;
+        db.execute("insert into conversation_messages(id,project_id,conversation_id,run_id,role,content,metadata)
+            values($1,$2,$3,$4,'assistant','private reply',$5)",
+            &[&Uuid::new_v4(),&project,&chat,&run,&PgJson(json!({"jobId":job,"source":"agent","outcome":"succeeded","initiatingUserId":owner}))]).await?;
+        if case == "continued" || case == "stopped" {
+            let (role, meta) = if case == "continued" {
+                (
+                    "user",
+                    json!({"prompt_metadata":{"browserRequestOf":"auto"}}),
+                )
+            } else {
+                (
+                    "assistant",
+                    json!({"kind":"run_cancellation","details":{"stopRequested":true,"runIds":[run]}}),
+                )
+            };
+            db.execute("insert into conversation_messages(id,project_id,conversation_id,role,content,metadata)
+                values($1,$2,$3,$4,'private continuation',$5)", &[&Uuid::new_v4(),&project,&chat,&role,&PgJson(meta)]).await?;
+        }
+        if case == "hidden" {
+            db.execute(
+                "update notification_settings set hide_previews=true where user_id=$1",
+                &[&actor],
+            )
+            .await?;
+        }
+        drop(db);
+        let mock = SimulatedTransport {
+            outcomes: std::sync::Mutex::new([Success, Success].into()),
+            envelopes: std::sync::Mutex::new(Vec::new()),
+            refresh_on_expiry: AtomicBool::new(false),
+        };
+        crate::notification_platform::dispatch_batch_with_transport(&state, &mock).await?;
+        let sent = mock.envelopes.lock().unwrap();
+        assert_eq!(sent.len(), 2, "{case}");
+        assert_eq!(sent[0]["eventId"], sent[1]["eventId"]);
+        for recipient in [actor, owner] {
+            assert!(sent
+                .iter()
+                .any(|entry| entry["accountId"] == recipient.to_string()));
+        }
+        for payload in sent.iter() {
+            let expected = match (payload["accountId"] == actor.to_string(), case) {
+                (true, "shared" | "cookies") => "Open Instafy's browser in this chat to continue.",
+                (true, "personal" | "personal_alias") => {
+                    "Continue in Instafy Desktop on the computer where you started."
+                }
+                (true, "hidden") => "You have a new notification.",
+                _ => "There is a new reply in your conversation.",
+            };
+            assert_eq!(payload["body"], expected, "{case}");
+            assert_eq!(
+                payload["url"],
+                format!("/studio?projectId={project}&conversationControllerId={chat}")
+            );
+            assert!(!payload.to_string().contains("private"));
+            assert_eq!(payload.as_object().unwrap().len(), 5);
+        }
+    }
+    cleanup_origin_project(&pool, &project).await?;
+    for user in [owner, actor] {
+        cleanup_test_user(&pool, &user).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn durable_notification_worker_retries_with_stable_identity_and_safe_payload(
 ) -> anyhow::Result<()> {
     use crate::notifications::DeliveryDisposition::{Expired, Success, Transient};

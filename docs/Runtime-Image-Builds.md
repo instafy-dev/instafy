@@ -33,8 +33,10 @@ using Codex, update the checkout condition in both `image-scan.yml` and
 Both images run `docker/runtime/install-browser-playwright.cjs` at build time.
 It copies Playwright to `/opt/instafy/browser-host/node_modules` and verifies
 that Playwright and its core resolve inside that directory. For Playwright
-1.61.1 it checks both bundle digests before deferring the CLI, MCP schemas
-and optional utility modules until first use. A mismatch fails the build.
+1.61.1 it verifies both bundle digests, requires each rewrite target to
+occur exactly once and checks the order of the MCP block boundaries.
+A mismatch fails the build before either bundle is rewritten. The private
+copy defers the CLI, MCP schemas and optional utility modules until first use.
 Other versions keep the stock implementation. Review the upstream module
 boundaries and exercise the browser and deferred exports before updating
 the transformation for a new version.
@@ -46,6 +48,39 @@ leaving dependency preparation cached. A warm local target can reuse unchanged
 libraries. Keep new build scripts and any files they read in the dependency inputs.
 Changes confined to the agent, Git or Origin README and top-level `tests/`
 directories leave these stages cached.
+
+## Playwright upgrade checks
+
+[Playwright upgrades](../.github/workflows/playwright-upgrades.yml) runs daily
+at 05:26 UTC. An independent job resolves the Dockerfile's exact `playwright`
+and `@playwright/test` pins in a temporary lockfile with scripts disabled,
+checks `playwright-core` and runs `npm audit`. Any known advisory or incomplete
+audit fails the job. See the Actions summary for affected packages and severity.
+This covers the npm dependency tree. Image and browser updates still need review.
+
+The first scheduled run compares npm latest if it is newer than the pin.
+Later runs check every newer stable release published since the last successful
+scheduled discovery, including patches outside the latest release line.
+Use **Run workflow** with an exact newer version to retry a failed comparison.
+Leaving the version empty selects latest. No job changes the pin or publishes an image.
+
+The benchmark runs the Shared Browser controller with synthetic data in an
+offline, unprivileged container. Both versions use the same running Chromium
+from the pinned Webdev image. Only reviewed versions get the private rewrites.
+A stock result includes the cost of losing those optimizations. Each read
+starts a fresh controller. Browser launch, page loading and the first origin
+approval are outside the measurements. The Actions summary reports median
+elapsed time, container CPU time and controller RSS for standby and reads of
+3 and 535 controls. The JSON artifact is retained for 30 days.
+
+To run the checks locally with Node and npm, plus Docker for the comparison,
+choose a stable candidate newer than the pin.
+
+```sh
+node scripts/playwright-upgrades.mjs audit
+node scripts/playwright-upgrades.mjs discover
+CANDIDATE=1.66.1 node scripts/playwright-upgrades.mjs benchmark
+```
 
 ## The shared compiled cache
 

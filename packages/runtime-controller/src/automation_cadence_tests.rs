@@ -11,6 +11,8 @@ use tower::ServiceExt;
 
 #[path = "automation_review_creation_tests.rs"]
 mod review_creation_tests;
+#[path = "automation_selection_tests.rs"]
+mod selection_tests;
 
 struct Fixture {
     state: AppState,
@@ -526,7 +528,7 @@ async fn automation_cadence_a_run_of_a_deleted_automation_starts_nothing() -> an
 
     // Both were claimed before that, as by a launch that was still starting its machine.
     for claimed in [&kept, &deleted] {
-        execute_automation_once(&f.state, claimed).await?;
+        execute_automation_once(&f.state, claimed, Launch::Scheduled).await?;
     }
     assert_eq!(f.record(kept.id).await?.last_error, None);
     let started: Vec<Option<Uuid>> = f
@@ -607,6 +609,7 @@ async fn automation_cadence_stale_finalizer_cannot_unlock_or_report_for_a_newer_
             "Stale launch failed",
             CODE_CONTROLLER_UNAVAILABLE,
         )),
+        None,
     )
     .await?;
     let db = f.state.pool.get().await?;
@@ -642,7 +645,7 @@ async fn automation_cadence_stale_finalizer_cannot_unlock_or_report_for_a_newer_
     );
 
     let next = Some(Utc::now() + ChronoDuration::hours(24));
-    finalize_automation_attempt(&f.state, &second, Utc::now(), next, None, None).await?;
+    finalize_automation_attempt(&f.state, &second, Utc::now(), next, None, None, None).await?;
     let finished = f.record(initial.id).await?;
     assert!(finished.locked_until.is_none());
     assert!(finished.last_run_at.is_some());
@@ -670,7 +673,16 @@ async fn automation_cadence_launch_finalization_preserves_newer_schedule_and_pau
         .await?;
     assert_eq!(status, StatusCode::OK);
     let edited = f.record(initial.id).await?;
-    finalize_automation_attempt(&f.state, &initial, attempted_at, stale_next, None, None).await?;
+    finalize_automation_attempt(
+        &f.state,
+        &initial,
+        attempted_at,
+        stale_next,
+        None,
+        None,
+        None,
+    )
+    .await?;
     let finalized = f.record(initial.id).await?;
     assert_eq!(finalized.next_run_at, edited.next_run_at);
     assert!(finalized.last_run_at.is_some());
@@ -690,7 +702,16 @@ async fn automation_cadence_launch_finalization_preserves_newer_schedule_and_pau
         .await?;
     assert_eq!(status, StatusCode::OK);
     let recurring = f.record(initial.id).await?;
-    finalize_automation_attempt(&f.state, &once, attempted_at, None, Some("paused"), None).await?;
+    finalize_automation_attempt(
+        &f.state,
+        &once,
+        attempted_at,
+        None,
+        Some("paused"),
+        None,
+        None,
+    )
+    .await?;
     let after = f.record(initial.id).await?;
     assert_eq!(after.status, "active");
     assert_eq!(after.next_run_at, recurring.next_run_at);
@@ -698,7 +719,8 @@ async fn automation_cadence_launch_finalization_preserves_newer_schedule_and_pau
     f.request(&f.token, "PATCH", &path, json!({"status":"paused"}))
         .await?;
     let paused = f.record(initial.id).await?;
-    finalize_automation_attempt(&f.state, &after, attempted_at, stale_next, None, None).await?;
+    finalize_automation_attempt(&f.state, &after, attempted_at, stale_next, None, None, None)
+        .await?;
     let after_pause = f.record(initial.id).await?;
     assert_eq!(after_pause.status, "paused");
     assert_eq!(after_pause.next_run_at, paused.next_run_at);
@@ -711,7 +733,16 @@ async fn automation_cadence_launch_finalization_preserves_newer_schedule_and_pau
     f.request(&f.token, "PATCH", &path, json!({"name":"Gentler check-in"}))
         .await?;
     let advanced = Some(Utc::now() + ChronoDuration::hours(48));
-    finalize_automation_attempt(&f.state, &before_name, attempted_at, advanced, None, None).await?;
+    finalize_automation_attempt(
+        &f.state,
+        &before_name,
+        attempted_at,
+        advanced,
+        None,
+        None,
+        None,
+    )
+    .await?;
     let after_name = f.record(initial.id).await?;
     assert_eq!(after_name.name, "Gentler check-in");
     // Postgres stores microseconds while chrono's timestamp includes nanoseconds.
@@ -781,6 +812,7 @@ async fn automation_cadence_a_launch_failure_says_why_in_its_conversation_and_no
             reason,
             CODE_CONTROLLER_UNAVAILABLE,
         )),
+        None,
     )
     .await?;
     let db = f.state.pool.get().await?;
@@ -1068,6 +1100,46 @@ async fn automation_cadence_event_draft_accepts_metadata_without_starting_work(
     assert!(!started);
     assert_eq!(
         f.request(&f.token, "DELETE", &path, json!(null)).await?.0,
+        StatusCode::OK
+    );
+    f.cleanup().await
+}
+
+#[tokio::test]
+async fn only_direct_owner_turns_manage_checks_that_can_skip() -> anyhow::Result<()> {
+    let f = Fixture::new().await?;
+    let (job, token) = f.job().await?;
+    let list = format!("/projects/{}/automations", f.project);
+    let schedule = json!({"name":"Watch", "promptText":"Report changes", "scheduleKind":"hourly",
+        "silentWhenNothingToReport":true, "maxSkippedRuns":1});
+    assert_eq!(
+        f.request(&token, "POST", &list, schedule.clone()).await?.0,
+        StatusCode::FORBIDDEN
+    );
+    let stamp =
+        |direct| PgJson(json!({"_controllerGoal":{"userTurn":direct,"ownerUserId":f.user}}));
+    let change = "update agent_jobs set payload=jsonb_set(payload,'{metadata}',$2) where id=$1";
+    let db = f.state.pool.get().await?;
+    db.execute(change, &[&job, &stamp(true)]).await?;
+    let (code, body) = f.request(&token, "POST", &list, schedule).await?;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let path = format!("/automations/{}", body["id"].as_str().unwrap());
+    let pause = json!({"status":"paused"});
+    db.execute(change, &[&job, &stamp(false)]).await?;
+    for (method, url, data) in [
+        ("PATCH", path.clone(), pause.clone()),
+        ("POST", format!("{path}/run"), json!({})),
+        ("DELETE", path.clone(), json!({})),
+    ] {
+        assert_eq!(
+            f.request(&token, method, &url, data).await?.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    db.execute(change, &[&job, &stamp(true)]).await?;
+    drop(db);
+    assert_eq!(
+        f.request(&token, "PATCH", &path, pause).await?.0,
         StatusCode::OK
     );
     f.cleanup().await

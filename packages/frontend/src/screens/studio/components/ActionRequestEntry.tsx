@@ -473,6 +473,7 @@ export function ActionRequestEntry({
             {browserDestinations.length > 0 ? (
               <Text as="div" variant="caption" tone="muted" className="break-all" data-testid="browser-request-destination">
                 For <span className="font-mono text-slate-700 dark:text-slate-200">{browserDestinations.join(", ")}</span>
+                {browserRequest?.location === "device" && browserHost && " · This device"}
               </Text>
             ) : null}
             {browserReason ? (

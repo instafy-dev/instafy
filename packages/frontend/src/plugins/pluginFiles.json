@@ -44,6 +44,13 @@
       ]
     }
   },
+  "gmail": {
+    "files": {
+      ".instafy-pack.json": "073dc27fbb021b987e97102c4209b78f984f9eee",
+      "SKILL.md": "67f8768cd9fe35ea77c1b878d66ee639424907ae"
+    },
+    "older": {}
+  },
   "instafy-ar": {
     "files": {
       ".instafy-pack.json": "c3c2529a2c77904f3d643b1be96d07371a0d4129",
@@ -88,7 +95,7 @@
   },
   "instafy-spatial": {
     "files": {
-      ".instafy-pack.json": "994e676777d1ef0c295a8a77213dfd043f1f8612",
+      ".instafy-pack.json": "d49b0b595fa9cca4cb175ff948d66e15a3b2ddb1",
       "SKILL.md": "c81587841c8de3937694e7e75533d7275e4edd5c",
       "package-lock.json": "aaf15126882bd454dd51f347a34ca9d59d2f397f",
       "package.json": "74618533267127bb8d27482e0af35061d54b0b7c",
@@ -101,23 +108,44 @@
       "src/preview.mjs": "f7c54272255cdc923541bfa26b378d669c5b2305",
       "src/scan.mjs": "352bfb36db27d2c33aacce3be78441865efa42b2",
       "src/site.mjs": "831f05c3a3a8ae07df78aef2e6bc1a124a66c3c0",
-      "src/template.mjs": "883a2b2ff4f3f71d368c524124b006f72db9e416",
+      "src/template.mjs": "ea3fc9daacb85b849c460ca0d3d2cb3e09e4fc64",
       "starter/index.html": "b611a33d6aba66e289725a845c26c647d9f47842",
       "starter/main.js": "a2d98f25243f0c7d4e8e662af28d3c1e8a943322",
       "starter/style.css": "3a5e956bcfb9ae4c5ed087752563cb6619c0640f",
-      "viewer/client.js": "2317b0d6c16c5c69200ca7d30f859822f0d4ef2f",
+      "viewer/client.js": "6a2343501c6984bb643eb0fe4a9297a33f6538d5",
       "viewer/index.html": "3cfd6b3fa91ce472d85ec15f2dd74d094a2d947b",
       "viewer/stage.js": "34592819e1f10635b47459951fe57bfe693ce518",
       "viewer/viewer.css": "806ff643393c7896c215e034bc6b8222c977a399",
-      "viewer/viewer.js": "f4a75cd4b21eb8c7fd63269205ec2590e038c7cf"
+      "viewer/viewer.js": "2b49bf375b25439aa22a30c73a51101a68a1b815"
     },
     "older": {
       ".instafy-pack.json": [
+        "994e676777d1ef0c295a8a77213dfd043f1f8612",
         "42ac760c14bb848376bf6c8138c5559490073d45",
         "6b13e7d300cf8a068008393351969261bb7cc3bc",
         "405ae55db773e8d423d61b67de5287891bdae594",
         "1c2920a28ad524dbe02f5432e2b01ac9ed5ab0ca",
         "1728fbe1f9d907d049d2c1084598ba516633f0d7"
+      ],
+      "src/template.mjs": [
+        "883a2b2ff4f3f71d368c524124b006f72db9e416",
+        "5fbcc9cd657ca29dd30fb12d91b76f2deba08f6e",
+        "258bb05de02a78ff937507c544f9ef060554de22",
+        "8941cb1a403daf6e3b2b2fdc7e3a92dee3ea68be"
+      ],
+      "viewer/client.js": [
+        "2317b0d6c16c5c69200ca7d30f859822f0d4ef2f",
+        "7b445b496056d4a301a03425f4d85a2313df6231",
+        "3533b233ea4e9d8b4f6757fc0618936613c14b16",
+        "7c11d182594043e8ba6ad49cb730f8d717c86068"
+      ],
+      "viewer/viewer.js": [
+        "f4a75cd4b21eb8c7fd63269205ec2590e038c7cf",
+        "bc873bdd0c6cc46a0380a40a78614193bdeb6a5c",
+        "f33efd003d532faa82056671db38dbc07cc46311",
+        "7dfdb3b7feb9f91ca95066ed6b17191618cb84bb",
+        "4941fccf0369730d95b9c13550896a040096cb95",
+        "3796252cfa781f7a30459add2ba8f6f5e92a2025"
       ],
       "SKILL.md": [
         "7828d92b816624c4ff3cefaae8c74fea9812f074",
@@ -161,11 +189,6 @@
         "4ac237ab2c8f3102455bfa1f459fc4c3dad9310d",
         "17cff177231982d09f614f3cb114ea0453d88235"
       ],
-      "src/template.mjs": [
-        "5fbcc9cd657ca29dd30fb12d91b76f2deba08f6e",
-        "258bb05de02a78ff937507c544f9ef060554de22",
-        "8941cb1a403daf6e3b2b2fdc7e3a92dee3ea68be"
-      ],
       "starter/main.js": [
         "47faa5c41a2924c6f687fd0eee2881c0bd0240fb",
         "31ee2fc39b788c27fe9bb0cefde1baf355e5bf2e",
@@ -180,24 +203,12 @@
         "8322a472714b18e7c28ac3c848ed8a58edf864d5",
         "e8f4bbc1c2ff4f9569386f119ec8d978ba398518"
       ],
-      "viewer/viewer.js": [
-        "bc873bdd0c6cc46a0380a40a78614193bdeb6a5c",
-        "f33efd003d532faa82056671db38dbc07cc46311",
-        "7dfdb3b7feb9f91ca95066ed6b17191618cb84bb",
-        "4941fccf0369730d95b9c13550896a040096cb95",
-        "3796252cfa781f7a30459add2ba8f6f5e92a2025"
-      ],
       "src/layout.mjs": [
         "f18382a479421d083d1228a2a97aebc18d9b2012",
         "8a56e13b59798548244667b86b4c1d6f99eb881c"
       ],
       "starter/style.css": [
         "63e93b630edab3e7816f274de0130187f61acf6b"
-      ],
-      "viewer/client.js": [
-        "7b445b496056d4a301a03425f4d85a2313df6231",
-        "3533b233ea4e9d8b4f6757fc0618936613c14b16",
-        "7c11d182594043e8ba6ad49cb730f8d717c86068"
       ],
       "lib/dependencies.mjs": [
         "70780e37ddfc7386ea6302947e02e236956a70a0",

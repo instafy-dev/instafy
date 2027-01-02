@@ -31,9 +31,9 @@ opens the chat's browser by itself where it can and continues the task there; ot
 the card stays a button. Its site and action prompts still apply, and a browser the
 person paused stays paused until they resume it.
 
-Use `auto` unless the person explicitly tells this device apart from the remote
-Workspace: Studio knows which browsers and saved sessions exist. An unavailable chosen
-browser is a blocker, not permission to change profiles.
+Use `auto` unless the person specifies a browser or a skill needs this device.
+For device-only tasks request `device` in private chat. Stop if the tab is shared,
+the profile differs or the chosen browser is unavailable. Never switch profiles.
 
 For a continuation, recover the task from the chat: the site or entry route, what was
 done, what remains and the intended account; inspect the live page before repeating
@@ -89,11 +89,7 @@ the request, or end the turn and ask.
 
 ## Learned blocks and the other browsers
 
-`references/learning-and-local-browsers.md` has how to write a learned block for a
-site, the owner-local `observe` tool with an example call, the Personal Browser's
-own notes, and what a script that drives a browser keeps in mind. A turn with a
-shell reads it when it needs it; a browser turn's own run text already says how its
-browser works.
+With a shell, see `references/learning-and-local-browsers.md` for learned blocks, owner-local `observe`, Personal Browser notes and browser scripts.
 
 ## Default decision order
 
@@ -110,3 +106,4 @@ A routed browser turn sees only the person's words, this chat's browser turns an
 - `browser_then_build`: the same, then Octo makes or changes something here (a page, a map, a table).{ So is research that ends in a page (a comparison, prices, a route; not a map), unless it searches first (in Octo's own turn: the browser can't).} So is a page or change with values this chat's replies said weren't found or confirmed: the browser looks again first. So is a bare "keep going" when a page here marks something not checked or not confirmed, or a page asked for here isn't made yet: it carries that on. So is a change that needs what a web page says.
 - Stay `direct` (`required`) for a map (its research too), for a change in the person's own words to a page or map here (a note, a name, a color), and for a page or change made only from what this chat found and confirmed; (`none`) for a change to another chat's page.
 - Stay `direct`, even when it names the browser, when the site runs here (a preview card) or the person says not to use the browser. Also when the browser part needs what only this space or another chat holds (a page, map or file here): the building turn reads it and answers with a card naming it, unless it needs only what this chat's browser work found: filling in, checking again or going on is `browser_then_build`.
+- For future alerts, monitoring a web page or waiting for a change, stay `direct` with `instafy-automations`. A step the person plans to take later is not a request to do it now.

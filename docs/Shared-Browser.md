@@ -111,8 +111,8 @@ that chat's tabs (see One tab per chat). **Browser options** contains history
 navigation, reload, **Expand browser** and where the browser runs, so the toolbar
 stays on one row. AI
 takeover is in the same participant controls; clicking the shared page can still
-open the takeover confirmation. **Let Octo continue** sits in a row of its own
-under the toolbar, which nothing folds away (see Manual input handoff).
+open the takeover confirmation. **Let Octo continue** stays at the bottom right below the
+page, even when the toolbar folds away (see Manual input handoff).
 
 ### The agent's tabs
 
@@ -1532,10 +1532,18 @@ stdin, because together they exceed the 128 KiB Linux limit for one argument.
 
 **One process per action.** The first call starts a fresh controller. After
 a successful call, the MCP server can prepare one fresh Node process for
-the next step while the model decides what to do. It skips this after
-a handoff or tab close. An unused process expires within eight seconds
-and belongs to the same registered process group as the rest of the run.
-Preparing a process costs an extra Playwright import if no step follows.
+the next step while the model decides what to do. It skips preparation
+after a handoff, tab close, terminal refusal or secret screen. An unused
+process expires within eight seconds and belongs to the same registered
+process group as the rest of the run.
+
+Preparing a process costs an extra Playwright import if it expires unused.
+After two consecutive gaps of at least eight seconds, this run pauses
+preparation. The gap starts when a step finishes and ends when the next
+step takes the browser lock. An approval wait or a slow page within a step
+does not count as idle time. The first step after a shorter gap may start
+cold. It resumes preparation for the following step. No timer polls the
+browser, and no process can execute more than one step.
 
 Both runtime images build a private Playwright copy for the controller.
 It loads the Chromium API and protocol validators immediately. Playwright's
@@ -2320,7 +2328,34 @@ The server consumes the option before validating the underlying action
 and converts controls only after the controller returns a masked result.
 An unfamiliar control shape keeps the original list intact.
 
-A step's result holds its page once. The page, with everything else the step
+**Changes to a known list.** A complete `controlRows` list can include a
+`rowSet` identifier beside it. With that entire list still available,
+`click`, `type`, `choose`, `press` and `scroll` may send `rows: true` and
+`rowsSince` set to the last `rowSet`. A full list replaces the old list.
+If the response instead echoes the expected `rowsSince` and contains
+`changedRows`, replace each row at its explicit index, even if only an
+extra field changed. The length stays the same. An empty array means
+all listed controls stayed the same. Use the new page text, messages,
+`rowSet` and `snapshotId`. With a missing or truncated base, take a fresh
+snapshot. A rowSet can never authorize an action or replace a snapshotId.
+
+The run keeps fingerprints of the last eligible masked rows and their tab
+and URL, plus the reading identifiers. It never uses them to serve a
+snapshot. Every step still reads and validates the live target. The
+server compares every printed field because a toggle can change while its
+snapshotId stays the same. Only dense lists with consecutive indices
+starting at zero, at least 16 rows and up to 128 KiB of row data qualify.
+The response keeps the full list if the tab, address or length changed,
+the supplied base does not match, or more than half of the rows changed.
+Explicit reads always provide a complete result. Withholding, timeouts,
+handoffs and failed execution discard the base.
+
+For a response with changes, MCP client metadata carries the complete
+current masked rows for activity link and search attribution. Codex
+excludes that metadata from both model output and code cells. This saves
+model tokens while the local connection still carries the full reading.
+
+The model sees each step's page once. The page, with everything else the step
 returned, is the result's `structuredContent`, and its text is one line that
 says what the step did: the controller's own words when it has them (a page
 that is blank, withheld, still busy or on a site not approved yet, a step that
@@ -3194,7 +3229,7 @@ The cue is presentation only; it does not grant input or block local viewer pan
 and zoom. Human control still uses the existing request/grant/release actions.
 For AI control, clicking the page or toolbar control icon opens a **Take over** dialog.
 Canceling leaves control unchanged; confirming starts the existing handoff.
-**Let Octo continue** then appears in a row under the toolbar.
+**Let Octo continue** then appears in the footer below the page.
 Agent-requested handoff uses `request_human_input` with one to eight indices from a fresh snapshot: a
 step only the person may do (a sign-in or one-time code, the final button that
 pays or books, a cookie choice, a part of a page Octo can't reach),
@@ -3254,11 +3289,9 @@ lists the paused tab (for example it stopped, and its tabs went with it, or
 the person closed that tab), the empty stage says "The page Octo paused on is
 no longer open in Instafy's browser. Send your request again to start over."
 in place of "No page open". While it waits on
-the person's fields, a row of its own under the
-toolbar, at every width (a narrow toolbar folds its controls into a menu), says:
-"This space's browser keeps you signed in for its chats until you clear it.",
-or "…for its chats and members…" when other people can open the space (see
-Sign-ins on a browser host), beside **Let Octo continue**. The row shows from
+the person's fields, the footer reminds them that chats in this space can
+use the sign-in until it is cleared. In a team space this also names members
+(see Sign-ins on a browser host). The row shows from
 the pause on: the turn that paused writes its reply after it and holds the
 browser until it ends, so **Let Octo continue** can be pressed once Octo lets
 go, and the composer's Stop stays until then, in the Browser view as in every

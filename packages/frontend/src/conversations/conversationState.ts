@@ -621,19 +621,17 @@ export function conversationsReducer(
         }
       }
       const trimmed = action.draft.trim();
-      return {
-        ...state,
-        conversations: state.conversations.map((conversation) =>
-          conversation.localId === action.id
-            ? {
-                ...conversation,
-                draft: action.draft,
-                reviewDraft: trimmed ? conversation.reviewDraft : undefined,
-                draftEditorState: trimmed.length > 0 ? action.editorState : null,
-              }
-            : conversation,
-        ),
-      };
+      const draftEditorState = trimmed ? action.editorState : null;
+      let conversations = state.conversations;
+      for (let i = 0; i < conversations.length; i++) {
+        const chat = conversations[i];
+        if (chat.localId !== action.id) continue;
+        const reviewDraft = trimmed ? chat.reviewDraft : undefined;
+        if (chat.draft === action.draft && chat.draftEditorState === draftEditorState && chat.reviewDraft === reviewDraft) continue;
+        if (conversations === state.conversations) conversations = conversations.slice();
+        conversations[i] = { ...chat, draft: action.draft, draftEditorState, reviewDraft };
+      }
+      return conversations === state.conversations ? state : { ...state, conversations };
     }
     case "SET_ASSISTANT_ENABLED": {
       return {
