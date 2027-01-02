@@ -1741,15 +1741,25 @@ final class AppUITests: XCTestCase {
     }
   }
 
-  private func typeInEmptyChat(_ text: String) -> XCUIApplication {
-    let app = launchApp()
-    waitForStudio(app)
+  private func typeInEmptyChat(_ text: String, fixture: Bool = false) -> XCUIApplication {
+    let app: XCUIApplication
+    if fixture {
+      // The embedded chat needs no permissions. Avoid polling every system alert.
+      app = testApplication()
+      app.launchEnvironment["INSTAFY_IOS_CHAT_FIXTURE"] = "1"
+      app.launch()
+    } else {
+      app = launchApp()
+      waitForStudio(app)
+    }
     let input = chatInputElement(app)
-    XCTAssertTrue(input.waitForExistence(timeout: 10))
+    // A cold hosted simulator can take over a minute to expose the embedded WebView.
+    XCTAssertTrue(input.waitForExistence(timeout: fixture ? 90 : 10), "Waiting for the chat composer")
     XCTAssertFalse(chatSendControlElement(app).exists)
     XCTAssertFalse(app.keyboards.firstMatch.exists)
     input.tap()
-    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+    // A single keyboard lookup took 14 seconds on a cold hosted simulator.
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: fixture ? 30 : 5), "Waiting for the software keyboard")
     app.typeText(text)
     XCTAssertTrue(chatSendControlElement(app).waitForExistence(timeout: 3))
     return app
@@ -1766,24 +1776,32 @@ final class AppUITests: XCTestCase {
     let device = XCUIDevice.shared
     device.orientation = .portrait
     defer { device.orientation = .portrait }
-    let app = typeInEmptyChat(String(repeating: "A draft that wraps. ", count: 6))
+    let app = typeInEmptyChat(String(repeating: "A draft that wraps. ", count: 6), fixture: true)
     let keyboard = app.keyboards.firstMatch
-    // Turn straight back before Capacitor finishes the first wide resize.
-    // Then repeat, this time waiting for the keyboard in each orientation.
-    let turnBack = Date().addingTimeInterval(0.5)
-    device.orientation = .landscapeLeft
-    RunLoop.current.run(until: turnBack)
-    for (orientation, marker) in [(UIDeviceOrientation.portrait, "Quick return"),
-                                  (.landscapeLeft, "Landscape keyboard"),
-                                  (.portrait, "Portrait keyboard")] {
+    @discardableResult
+    func turn(_ orientation: UIDeviceOrientation, _ marker: String) -> String {
       device.orientation = orientation
-      XCTAssertTrue(app.staticTexts[marker].waitForExistence(timeout: 8))
+      let status = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", marker)).firstMatch
+      XCTAssertTrue(status.waitForExistence(timeout: 20), "Waiting for \(marker)")
+      let label = status.label
+      print(label)
       XCTAssertTrue(keyboard.exists)
       let send = chatSendControlElement(app)
       XCTAssertTrue(send.isHittable)
       let frame = send.frame
       XCTAssertTrue(app.frame.contains(frame), "Send outside the app after \(marker): \(frame)")
       XCTAssertLessThanOrEqual(frame.maxY, keyboard.frame.minY)
+      return label
+    }
+
+    // Warm up both layouts. The simulator app reverses the opposite turn
+    // while XCTest waits for idle. Only repeat a missed timing window.
+    turn(.landscapeRight, "Landscape keyboard")
+    turn(.portrait, "Portrait keyboard")
+    for attempt in 1...3 {
+      let label = turn(.landscapeLeft, "Turn \(attempt) ")
+      if !label.contains("Missed window") { break }
+      device.orientation = .portrait
     }
     app.webViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
     XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
