@@ -11,8 +11,8 @@ export function sampleKeyboard() {
   let lastFrame = 0;
   let hidden = 0;
   let start = 0;
-  let wideShownAt = 0;
-  let resized = false;
+  let shownAt = 0;
+  let missedLayout = false;
   let timing = "";
   let wide = false;
   let returns = 0;
@@ -30,27 +30,32 @@ export function sampleKeyboard() {
     }
   });
   window.addEventListener("keyboardDidShow", () => {
-    if (start && innerWidth > portraitWidth) wideShownAt ||= performance.now();
+    if (start && !shownAt) {
+      shownAt = performance.now();
+      // A late viewport update makes this attempt inconclusive even when
+      // both keyboard events arrived. Require a wide view at both ends.
+      if (innerWidth <= portraitWidth) missedLayout = true;
+    }
   });
   window.addEventListener("keyboardDidHide", () => {
     if (closing.length) hidden = performance.now();
     else if (!returns) return;
     else if (!start) {
       start = performance.now();
-      wideShownAt = 0;
-      resized = false;
+      shownAt = 0;
+      missedLayout = false;
       timing = "";
     } else if (!timing) {
       // UIKit can take longer to rotate on CI. Capacitor delays the resize
       // by 200 ms after the keyboard animation, so time the reversal from there.
       const now = performance.now();
-      const elapsed = now - wideShownAt;
-      if (!wideShownAt || innerWidth <= portraitWidth) {
+      const elapsed = now - shownAt;
+      if (!shownAt) {
         timing = "Missing landscape keyboard";
         failure ||= timing;
         return;
       }
-      const quick = wide && !resized && innerHeight === portraitWidth && elapsed <= 200;
+      const quick = wide && !missedLayout && innerWidth > portraitWidth && innerHeight === portraitWidth && elapsed <= 200;
       timing = `${quick ? "Quick return" : "Missed window"} ${Math.round(now - start)} ms at ${innerWidth}x${innerHeight}, ${Math.round(elapsed)} ms after show`;
     }
   });
@@ -62,7 +67,7 @@ export function sampleKeyboard() {
     const dock = find("mobile-chat-dock")?.getBoundingClientRect().height ?? 0;
     if (innerWidth > portraitWidth) {
       wide = true;
-      if (wideShownAt && !timing && innerHeight < portraitWidth) resized = true;
+      if (shownAt && !timing && innerHeight < portraitWidth) missedLayout = true;
     }
     if ((send || wide || returns) && !closing.length) {
       if (dock > 0) failure ||= `navigation flashed (${dock}px, ${returns} completed turns, ${innerWidth}x${innerHeight}, ${gap} ms frame gap)`;
@@ -86,7 +91,7 @@ export function sampleKeyboard() {
     }
     if (closing.length) {
       if (!send?.height || send.left < 0 || send.right > innerWidth || send.bottom > innerHeight + 1) {
-        failure ||= "Send clipped during dismissal";
+        failure ||= `Send clipped during dismissal (${send?.left}–${send?.right}, bottom ${send?.bottom} in ${innerWidth}x${innerHeight}, ${gap} ms frame gap)`;
       }
       closing.push(send?.bottom ?? 0);
       if (hidden && performance.now() - hidden > 300) {

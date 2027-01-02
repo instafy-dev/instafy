@@ -1758,7 +1758,8 @@ final class AppUITests: XCTestCase {
     XCTAssertFalse(chatSendControlElement(app).exists)
     XCTAssertFalse(app.keyboards.firstMatch.exists)
     input.tap()
-    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+    // A single keyboard lookup took 14 seconds on a cold hosted simulator.
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: fixture ? 30 : 5), "Waiting for the software keyboard")
     app.typeText(text)
     XCTAssertTrue(chatSendControlElement(app).waitForExistence(timeout: 3))
     return app
