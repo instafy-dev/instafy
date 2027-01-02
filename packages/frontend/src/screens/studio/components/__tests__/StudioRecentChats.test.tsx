@@ -131,6 +131,16 @@ describe("Studio recent chats", () => {
     expect(fixture.proceed).toHaveBeenCalledOnce();
   });
 
+  it("presses the latest authorized row even when its label and badges stayed the same", async () => {
+    await render();
+    const changed = { ...other, account: { ...other.account, slot: "replacement" } };
+    fixture.chats = [here, changed];
+    await render();
+    await click(1);
+    expect(fixture.revalidate).toHaveBeenCalledWith(changed);
+    expect(fixture.switchAccount.mock.calls[0][0]).toBe(changed.account);
+  });
+
   it("leaves a revoked target alone and refreshes the list", async () => {
     fixture.revalidate.mockResolvedValue(false);
     await render();

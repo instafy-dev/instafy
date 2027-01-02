@@ -789,6 +789,7 @@ export function StudioSidebar({
     return teamProjects.map((project) => ({ id: project.id, name: project.name, isPersonalHome: project.isPersonalHome, icon: project.projectIcon, color: project.projectColor, avatarUrl: project.projectAvatarUrl }));
   }, [activeOrgKey, activeProject, activeTeamMetadataReady, mergedProjects, selectedTeamHasActiveSpace]);
   const filteredOrgProjects = useMemo(() => {
+    if (!workspaceSwitcherOpen) return [];
     const needle = workspaceProjectQuery.trim().toLowerCase();
     const filtered =
       needle.length === 0
@@ -811,7 +812,7 @@ export function StudioSidebar({
       }
       return spaceDisplayName(a.name).localeCompare(spaceDisplayName(b.name));
     });
-  }, [activeOrgProjects, homeAttentionByProject, projectRecency, workspaceProjectQuery]);
+  }, [activeOrgProjects, homeAttentionByProject, projectRecency, workspaceProjectQuery, workspaceSwitcherOpen]);
   const currentOrgProject = useMemo(
     () => filteredOrgProjects.find((project) => project.id === activeProjectId) ?? null,
     [activeProjectId, filteredOrgProjects],

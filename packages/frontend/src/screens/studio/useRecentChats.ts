@@ -203,7 +203,7 @@ export function useRecentChats({ userId, accessToken, signedIn, inboxItems, noti
 
   // Home already refreshes the active inbox on pushes and acknowledgements.
   // Only a new destination needs another authorized title lookup.
-  const { chats, missing } = useMemo(() => {
+  const { chats: recent, missing } = useMemo(() => {
     const chats: RecentChat[] = [];
     const missing: StudioAccount[] = [];
     for (const account of accounts) {
@@ -211,16 +211,21 @@ export function useRecentChats({ userId, accessToken, signedIn, inboxItems, noti
       if (!snapshot || snapshot.userId !== account.userId || snapshot.unavailable) continue;
       const active = account.slot === currentAccountSlot;
       const rows = updateChatRecency(snapshot.chats, snapshot.visits, active ? inboxItems : [], active ? notifications : []);
-      // The inbox may still flag the reply already on screen until the next read batch.
-      if (active && visibleConversationId) {
-        const visible = rows.chats.find(chat => chat.conversationId === visibleConversationId);
-        if (visible) visible.unread = false;
-      }
       chats.push(...rows.chats);
       if (rows.latestMissing > snapshot.requestedAt && rows.latestMissing <= Date.now()) missing.push(account);
     }
     return { chats: chats.sort((a, b) => recentChatTime(b) - recentChatTime(a)), missing };
-  }, [accounts, snapshots, inboxItems, notifications, visibleConversationId]);
+  }, [accounts, snapshots, inboxItems, notifications]);
+  // Changing the visible chat only masks its stale unread flag. Keep the
+  // authorized list intact so the other login's identical ID stays unread.
+  const chats = useMemo(() => {
+    if (!visibleConversationId) return recent;
+    const index = recent.findIndex(chat => chat.account.slot === currentAccountSlot && chat.conversationId === visibleConversationId);
+    if (index < 0 || !recent[index].unread) return recent;
+    const visible = recent.slice();
+    visible[index] = { ...recent[index], unread: false };
+    return visible;
+  }, [recent, visibleConversationId]);
   useEffect(() => { if (missing.length) actions.current?.refresh(missing); }, [missing]);
 
   const refresh = useCallback(() => actions.current?.refresh(), []);

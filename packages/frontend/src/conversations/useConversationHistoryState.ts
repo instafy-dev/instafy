@@ -31,6 +31,23 @@ const { listMessages: fetchConversationMessagesFromController } = controllerClie
 // Distinguish completed reads even when several finish in the same millisecond.
 let historyReadVersion = 0;
 
+// Query pages are immutable. Reuse the display order across readers and tab
+// switches only for those exact pages, with no local or SSE changes to merge.
+// Evicting or replacing the pages releases their derived list as well.
+const orderedHistory = new WeakMap<ConversationHistoryPage[] | ChatMessage[], ChatMessage[]>();
+
+function historyMessages(pages: ConversationHistoryPage[] | undefined, local: ChatMessage[] = []): ChatMessage[] {
+  if (!pages?.length) return local.length ? mergeAndSortMessages(local) : [];
+  const key = pages.length === 1 ? pages[0].messages : pages;
+  const cached = !local.length && orderedHistory.get(key);
+  if (cached) return cached;
+  const history = pages.length === 1 ? pages[0].messages : pages.flatMap((page) => page.messages);
+  if (local.length) return mergeAndSortMessages([...history, ...local]);
+  const ordered = mergeAndSortMessages(history);
+  orderedHistory.set(key, ordered);
+  return ordered;
+}
+
 export type BeforePrepend = () => Promise<void> | null;
 
 interface UseConversationHistoryStateArgs {
@@ -174,9 +191,11 @@ export function useConversationHistoryState({
     if (!latest || !controllerMessagesQuery.data || controllerMessagesQuery.isFetchingNextPage) {
       return;
     }
-    queryClient.setQueryData<ConversationHistoryData>(queryKey, (cached) => (
-      cached ? reconcileConversationHistory(cached, latest) : cached
-    ));
+    queryClient.setQueryData<ConversationHistoryData>(queryKey, (cached) => {
+      const next = cached && reconcileConversationHistory(cached, latest);
+      // Returning the same data would still mark it freshly written on every visit.
+      return next === cached ? undefined : next;
+    });
   }, [latestMessagesQuery.data, controllerMessagesQuery.data, controllerMessagesQuery.isFetchingNextPage, queryClient, queryKey]);
 
   const controllerHistoryNotFound = useMemo(() => {
@@ -225,12 +244,7 @@ export function useConversationHistoryState({
     if (controllerHistoryAccessDenied || controllerHistoryNotFound || (controllerConversationId && !currentUserId)) {
       return [];
     }
-    const localMessages = activeConversation?.messages ?? [];
-    const historyMessages = (controllerMessagesQuery.data?.pages ?? []).flatMap((page) => page.messages ?? []);
-    if (localMessages.length === 0 && historyMessages.length === 0) {
-      return [];
-    }
-    return mergeAndSortMessages([...historyMessages, ...localMessages]);
+    return historyMessages(controllerMessagesQuery.data?.pages, activeConversation?.messages);
   }, [
     activeConversation?.messages,
     controllerConversationId,
@@ -240,24 +254,21 @@ export function useConversationHistoryState({
     currentUserId,
   ]);
 
-  const firstHistoryPageMessages = controllerMessagesQuery.data?.pages[0]?.messages;
+  const newestPage = latestMessagesQuery.data ?? controllerMessagesQuery.data?.pages[0];
   const latestArrivalMessages = useMemo<readonly ChatMessage[]>(() => {
     if (controllerHistoryAccessDenied || controllerHistoryNotFound || (controllerConversationId && !currentUserId)) {
       return [];
     }
     // Keep arrival detection separate from paginated transcript history: older
     // rows can share the newest timestamp after timestamp precision is reduced.
-    const newestMessages = latestMessagesQuery.data?.messages ?? firstHistoryPageMessages ?? [];
-    const localMessages = activeConversation?.messages ?? [];
-    return mergeAndSortMessages([...newestMessages, ...localMessages]);
+    return historyMessages(newestPage && [newestPage], activeConversation?.messages);
   }, [
     activeConversation?.messages,
     controllerConversationId,
     controllerHistoryAccessDenied,
     controllerHistoryNotFound,
     currentUserId,
-    firstHistoryPageMessages,
-    latestMessagesQuery.data?.messages,
+    newestPage,
   ]);
 
   const refetchInitial = controllerMessagesQuery.refetch;

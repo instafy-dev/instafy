@@ -297,10 +297,16 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
     lastProjectIdRef.current = projectKey;
   }, [currentUserId, projectKey]);
 
+  const savedDraftState = useRef<ConversationsState | null>(null);
   useLayoutEffect(() => {
     // Never overwrite the destination space with the previous reducer state
     // during the one-render project transition. Commit before a reload can run.
-    if (currentUserId && state.projectKey === projectKey) saveConversationDrafts(currentUserId, state);
+    if (!currentUserId || state.projectKey !== projectKey) {
+      savedDraftState.current = null;
+      return;
+    }
+    const saved = saveConversationDrafts(currentUserId, state, { previous: savedDraftState.current });
+    savedDraftState.current = saved ? state : null;
   }, [currentUserId, projectKey, state]);
 
   const {
