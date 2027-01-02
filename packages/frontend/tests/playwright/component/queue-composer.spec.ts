@@ -374,6 +374,22 @@ test("the first wide iPhone draft fits while the keyboard turns", async ({ page 
   const right = () => send.evaluate(node => node.getBoundingClientRect().right);
   const settled = await right();
   expect(settled).toBeGreaterThan(402);
+  // WebKit can paint a full landscape viewport before the native turn hint.
+  await page.setViewportSize({ width: 874, height: 402 });
+  await send.evaluate(() => {
+    document.documentElement.dataset.iphoneKeyboard = "";
+    const shell = document.getElementById("root")!;
+    shell.className = "studio-context-layout";
+    shell.dataset.nativeIos = "true";
+    shell.dataset.keyboardOpen = "true";
+    shell.dataset.keyboardMoving = "opening";
+  });
+  // An ordinary keyboard opening in landscape can have the same dimensions.
+  expect(await right()).toBeCloseTo(settled);
+  await page.locator("#root").evaluate(shell => delete shell.dataset.keyboardMoving);
+  expect(await right()).toBeLessThanOrEqual(402);
+  await page.setViewportSize({ width: 874, height: 194 });
+  expect(await right()).toBeCloseTo(settled);
   const firstPaint = () => send.evaluate(button => {
     const shell = document.getElementById("root")!;
     shell.className = "studio-context-layout";
