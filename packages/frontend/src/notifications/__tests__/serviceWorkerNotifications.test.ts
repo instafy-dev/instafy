@@ -28,9 +28,9 @@ function database(values: Map<string, unknown>) {
     return tx;
   } };
 }
-function worker({ account = A as string | null, visible = false } = {}) {
+function worker({ account = A as string | null, visible = false, scope = "/" } = {}) {
   const events = new Map<string, (event: unknown) => void>();
-  const values = new Map<string, unknown>([["active-account", account]]);
+  const values = new Map<string, unknown>([["active-account", account], ["web-push-owner", account]]);
   const show = vi.fn(); const navigate = vi.fn(); const focus = vi.fn(); const post = vi.fn(); const openWindow = vi.fn();
   const tab = { visibilityState: visible ? "visible" : "hidden", focused: visible, navigate, focus,
     postMessage(data: { accountId?: string }, ports?: MessagePort[]) {
@@ -38,7 +38,7 @@ function worker({ account = A as string | null, visible = false } = {}) {
       else post(data);
     },
   };
-  const context = vm.createContext({ URL, Date, Promise, MessageChannel, setTimeout, clearTimeout, db: database(values), self: { location: { origin: "https://studio.example.test" }, addEventListener: (name: string, listener: (event: unknown) => void) => events.set(name, listener), registration: { showNotification: show }, clients: { matchAll: async () => [tab], openWindow } } });
+  const context = vm.createContext({ URL, Date, Promise, MessageChannel, setTimeout, clearTimeout, db: database(values), self: { location: { origin: "https://studio.example.test" }, addEventListener: (name: string, listener: (event: unknown) => void) => events.set(name, listener), registration: { scope: "https://studio.example.test" + scope, showNotification: show }, clients: { matchAll: async () => [tab], openWindow } } });
   vm.runInContext(readFileSync(new URL("../../../public/sw.js", import.meta.url), "utf8") + "\nnotificationDatabase = async () => db;", context);
   const dispatch = async (name: string, event: object) => {
     let work: Promise<unknown> = Promise.resolve();
@@ -49,6 +49,72 @@ function worker({ account = A as string | null, visible = false } = {}) {
 }
 const payload = { eventId: B, accountId: A, title: "secret prompt", body: "internal logs and support notes", url: `/studio?supportReportId=${B}` };
 describe("service-worker push transport simulation", () => {
+  it("isolates secondary push ownership and rechecks it before opening a banner", async () => {
+    const scope = "/instafy-push/33333333-3333-4333-8333-333333333333/";
+    const w = worker({ account: B, scope });
+    w.values.set("active-account:" + scope, A);
+    await w.dispatch("push", { data: { json: () => payload } });
+    expect(w.show).not.toHaveBeenCalled();
+    w.values.set("web-push-owner:" + scope, A);
+    await w.dispatch("push", { data: { json: () => payload } });
+    expect(w.show).toHaveBeenCalledOnce();
+    expect(w.post).not.toHaveBeenCalled();
+    w.values.delete("web-push-owner:" + scope);
+    await w.dispatch("notificationclick", { notification: { data: payload } });
+    expect(w.openWindow).not.toHaveBeenCalled();
+    expect(w.focus).not.toHaveBeenCalled();
+  });
+
+  it("prefers an active owner and asks a retained login only if no matching tab is open", async () => {
+    const w = worker();
+    const retained = worker({ account: B });
+    retained.tab.postMessage = (data, ports) => {
+      if (ports) ports[0].postMessage("retained");
+      else retained.post(data);
+    };
+    w.clients.matchAll = async () => [retained.tab, w.tab];
+    await w.dispatch("notificationclick", { notification: { data: payload } });
+    expect(w.focus).toHaveBeenCalledOnce();
+    expect(retained.post).not.toHaveBeenCalled();
+    w.clients.matchAll = async () => [retained.tab];
+    await w.dispatch("notificationclick", { notification: { data: payload } });
+    expect(retained.post).toHaveBeenCalledWith({
+      type: "instafy:notification-switch", accountId: A, eventId: B, url: payload.url,
+    });
+    expect(retained.focus).toHaveBeenCalledOnce();
+    expect(w.openWindow).not.toHaveBeenCalled();
+  });
+
+  it("checks a new window for the retained owner without putting a switch in the URL", async () => {
+    const w = worker();
+    w.clients.matchAll = async () => [];
+    w.openWindow.mockResolvedValue(w.tab);
+    w.tab.postMessage = (data, ports) => {
+      if (ports) ports[0].postMessage("retained");
+      else w.post(data);
+    };
+    await w.dispatch("notificationclick", { notification: { data: payload } });
+    expect(w.openWindow).toHaveBeenCalledWith("/studio");
+    expect(w.post).toHaveBeenCalledWith({
+      type: "instafy:notification-switch", accountId: A, eventId: B, url: payload.url,
+    });
+    w.post.mockClear();
+    w.openWindow.mockImplementation(() => { w.values.delete("web-push-owner"); return w.tab; });
+    await w.dispatch("notificationclick", { notification: { data: payload } });
+    expect(w.post).not.toHaveBeenCalled();
+  });
+
+  it("preserves the receipt when the last selected login has signed out before a cold click", async () => {
+    const w = worker();
+    const login = worker({ account: null });
+    w.clients.matchAll = async () => [];
+    w.openWindow.mockResolvedValue(login.tab);
+    await w.dispatch("notificationclick", { notification: { data: payload } });
+    expect(w.openWindow).toHaveBeenCalledWith("/studio");
+    expect(login.navigate).toHaveBeenCalledWith(`${payload.url}&notificationEventId=${B}&notificationAccountId=${A}`);
+    expect(login.post).not.toHaveBeenCalled();
+  });
+
   it("only sends the destination to the owning tab when another login was focused last", async () => {
     const w = worker();
     const other = worker({ account: B, visible: true });
@@ -71,7 +137,7 @@ describe("service-worker push transport simulation", () => {
     const w = worker();
     await Promise.all([w.dispatch("push", { data: { json: () => payload } }), w.dispatch("push", { data: { json: () => payload } })]);
     expect(w.show).toHaveBeenCalledTimes(2);
-    expect(w.show).toHaveBeenCalledWith("Instafy", { body: "You have a new notification.", tag: B, renotify: false, data: { url: payload.url, eventId: B, accountId: A } });
+    expect(w.show).toHaveBeenCalledWith("Instafy", { body: "You have a new notification.", tag: `${A}:${B}`, renotify: false, data: { url: payload.url, eventId: B, accountId: A } });
   });
   it("displays every valid foreground push, even when the page already claimed it", async () => {
     const w = worker({ visible: true });

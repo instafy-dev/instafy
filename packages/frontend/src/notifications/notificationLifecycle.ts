@@ -3,7 +3,7 @@ import { ensureNativePushTokenRegistered, unregisterNativePushToken } from "./na
 import { ensureWebPushSubscriptionRegistered, unregisterWebPushSubscription } from "./webPushRegistration";
 import { getNotificationSession, setNotificationSession, type NotificationSession } from "./notificationSession";
 import { publishNotificationAccount } from "./notificationPresentation";
-import { storedAccounts } from "../auth/accountSlots";
+import { currentAccountSlot, storedAccount } from "../auth/accountSlots";
 let transition: Promise<void> = Promise.resolve();
 let generation = 0;
 
@@ -22,7 +22,7 @@ export function changeNotificationSession(next: NotificationSession | null): Pro
     }
     if (revision !== generation) return;
     if (next) await publishNotificationAccount(next.userId);
-    else if (!previous && !storedAccounts().length) await publishNotificationAccount(null);
+    else if (!previous && !storedAccount(currentAccountSlot)) await publishNotificationAccount(null);
     if (next && areMessageNotificationsEnabled()) {
       // Registration callbacks carry their initiating account epoch. Do not let
       // a slow provider registration block a later sign-out cleanup.

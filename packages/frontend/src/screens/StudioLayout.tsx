@@ -551,8 +551,10 @@ function StudioLayoutInner() {
     setConnectionsProjectId(null);
     return invalidateAccountNavigation;
   }, [location.key, currentUserId]);
-  const clickActions = useRef({ navigateFromNotification, guardAccountChange });
-  clickActions.current = { navigateFromNotification, guardAccountChange };
+  // Chat hydration can replace these callbacks while a read receipt is
+  // in flight. A new handler must not consume the same click again.
+  const clickActions = useRef({ navigateFromNotification, guardAccountChange, showChatTranscript });
+  clickActions.current = { navigateFromNotification, guardAccountChange, showChatTranscript };
   useEffect(() => installNotificationAccountClick(
     currentUserId,
     url => clickActions.current.navigateFromNotification(url),
@@ -596,7 +598,7 @@ function StudioLayoutInner() {
         const params = new URL(resourceUrl, "https://instafy.invalid").searchParams;
         const reportId = params.get("supportReportId");
         if (reportId) openSupportReport(reportId);
-        else showChatTranscript(params.get("projectId"), params.get("conversationControllerId"));
+        else clickActions.current.showChatTranscript(params.get("projectId"), params.get("conversationControllerId"));
       },
     }).then((result) => {
       if (result.status === "pending" || !result.resourceUrl || !isCurrent()) return;
@@ -607,7 +609,7 @@ function StudioLayoutInner() {
       // Keep IDs-only metadata in the URL for an authenticated reload retry.
     });
     return () => { active = false; };
-  }, [navigate, notificationDestination, openSupportReport, showChatTranscript, waitingForNotificationChat]);
+  }, [navigate, notificationDestination, openSupportReport, waitingForNotificationChat]);
   useEffect(() => {
     if (!currentUserId || notificationDestination) return;
     const params = new URLSearchParams(location.search);
