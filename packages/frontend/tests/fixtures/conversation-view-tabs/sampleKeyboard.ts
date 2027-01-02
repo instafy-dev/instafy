@@ -9,6 +9,9 @@ export function sampleKeyboard() {
   document.body.append(result);
   const closing: number[] = [];
   let hidden = 0;
+  let start = 0;
+  let wideKeyboard = false;
+  let rapid = "";
   let wide = false;
   let returns = 0;
   let closingOnFocus = false;
@@ -24,8 +27,19 @@ export function sampleKeyboard() {
       closingOnFocus = !!document.querySelector('[data-keyboard-moving="closing"]');
     }
   });
+  window.addEventListener("keyboardDidShow", () => {
+    if (start && innerWidth > portraitWidth) wideKeyboard = true;
+  });
   window.addEventListener("keyboardDidHide", () => {
     if (closing.length) hidden = performance.now();
+    else if (!start) start = performance.now();
+    else if (!rapid && !returns) {
+      const ms = Math.round(performance.now() - start);
+      rapid = `${ms} ms at ${innerWidth}x${innerHeight}`;
+      if (!wideKeyboard || innerWidth <= portraitWidth || innerHeight !== portraitWidth || ms <= 0 || ms > 650) {
+        failure ||= "missed rapid return " + rapid;
+      }
+    }
   });
 
   function sample() {
@@ -40,13 +54,13 @@ export function sampleKeyboard() {
       if (!send?.height || !panel || send.left < panel.left || send.right > panel.right) {
         failure ||= `Send clipped on rotation (${send?.left}–${send?.right} in ${panel?.left}–${panel?.right})`;
       }
-      // The first turn can return before the wide web view shrinks.
+      // Wait past the square transition frame before reporting portrait.
       // For the second, require a resized keyboard in both orientations.
-      if (wide && innerWidth === portraitWidth && innerHeight < portraitHeight) {
+      if (wide && innerWidth === portraitWidth && innerHeight > portraitWidth && innerHeight < portraitHeight) {
         wide = false;
         returns++;
-        result.textContent = returns === 1 ? "Quick return" : "Portrait keyboard";
-      } else if (innerWidth > portraitWidth && innerHeight < portraitWidth && result.textContent === "Quick return") {
+        result.textContent = returns === 1 ? "Quick return " + rapid : "Portrait keyboard";
+      } else if (innerWidth > portraitWidth && innerHeight < portraitWidth && returns === 1) {
         result.textContent = "Landscape keyboard";
       }
     }
@@ -57,6 +71,7 @@ export function sampleKeyboard() {
       closing.push(send?.bottom ?? 0);
       if (hidden && performance.now() - hidden > 300) {
         const end = closing[closing.length - 1];
+        if (!rapid) failure ||= "no rapid turn";
         if (!closingOnFocus) failure ||= "late close on transcript focus";
         if ((find("chat-input")?.textContent?.length ?? 0) < 100) failure ||= "wrapped draft lost";
         if (dock < 44) failure ||= "dock restoration missing";

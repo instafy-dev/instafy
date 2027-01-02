@@ -1741,9 +1741,17 @@ final class AppUITests: XCTestCase {
     }
   }
 
-  private func typeInEmptyChat(_ text: String) -> XCUIApplication {
-    let app = launchApp()
-    waitForStudio(app)
+  private func typeInEmptyChat(_ text: String, fixture: Bool = false) -> XCUIApplication {
+    let app: XCUIApplication
+    if fixture {
+      // The embedded chat needs no permissions. Avoid polling every system alert.
+      app = testApplication()
+      app.launchEnvironment["INSTAFY_IOS_CHAT_FIXTURE"] = "1"
+      app.launch()
+    } else {
+      app = launchApp()
+      waitForStudio(app)
+    }
     let input = chatInputElement(app)
     XCTAssertTrue(input.waitForExistence(timeout: 10))
     XCTAssertFalse(chatSendControlElement(app).exists)
@@ -1766,18 +1774,16 @@ final class AppUITests: XCTestCase {
     let device = XCUIDevice.shared
     device.orientation = .portrait
     defer { device.orientation = .portrait }
-    let app = typeInEmptyChat(String(repeating: "A draft that wraps. ", count: 6))
+    let app = typeInEmptyChat(String(repeating: "A draft that wraps. ", count: 6), fixture: true)
     let keyboard = app.keyboards.firstMatch
-    // Turn straight back before Capacitor finishes the first wide resize.
-    // Then repeat, this time waiting for the keyboard in each orientation.
-    let turnBack = Date().addingTimeInterval(0.5)
-    device.orientation = .landscapeLeft
-    RunLoop.current.run(until: turnBack)
-    for (orientation, marker) in [(UIDeviceOrientation.portrait, "Quick return"),
-                                  (.landscapeLeft, "Landscape keyboard"),
+    // The simulator app requests the first return while XCTest is still waiting for idle.
+    for (orientation, marker) in [(UIDeviceOrientation.landscapeLeft, "Quick return"),
+                                  (.landscapeRight, "Landscape keyboard"),
                                   (.portrait, "Portrait keyboard")] {
       device.orientation = orientation
-      XCTAssertTrue(app.staticTexts[marker].waitForExistence(timeout: 8))
+      let status = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", marker)).firstMatch
+      XCTAssertTrue(status.waitForExistence(timeout: 20), "Waiting for \(marker)")
+      print(status.label)
       XCTAssertTrue(keyboard.exists)
       let send = chatSendControlElement(app)
       XCTAssertTrue(send.isHittable)
