@@ -249,7 +249,7 @@ function StudioLayoutInner() {
   const location = useLocation();
   const [searchRequest, setSearchRequest] = useState<StudioSearchRequest & { key: string } | null>(null);
   const navigate = useNavigate();
-  const { viewportHeightPx, rotating, rotationStartPx, keyboardMotion, keyboardOpen, previewKeyboardOpen } = useStudioViewportState({
+  const { viewportHeightPx, rotating, rotationStartPx, dismissStartPx, keyboardMotion, keyboardOpen, previewKeyboardOpen } = useStudioViewportState({
     trackKeyboard: showTouchBottomDock,
     // A wide landscape phone can already show the view tabs in its header.
     trackPreviewKeyboard: touchLikeInput,
@@ -1955,6 +1955,7 @@ function StudioLayoutInner() {
         data-titlebar-free={desktopTitleBarFree()}
         style={{
           ...viewportHeightStyle,
+          ...(dismissStartPx && { "--studio-dismiss-start": `${dismissStartPx}px` }),
           ...(rotationStartPx && { "--studio-rotation-start": `${rotationStartPx}px` }),
           paddingLeft: "var(--instafy-safe-area-inset-left)",
           paddingRight: "var(--instafy-safe-area-inset-right)",
