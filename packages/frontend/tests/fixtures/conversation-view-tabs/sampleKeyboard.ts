@@ -50,7 +50,7 @@ export function sampleKeyboard() {
         failure ||= timing;
         return;
       }
-      const quick = !resized && innerHeight === portraitWidth && elapsed <= 200;
+      const quick = wide && !resized && innerHeight === portraitWidth && elapsed <= 200;
       timing = `${quick ? "Quick return" : "Missed window"} ${Math.round(now - start)} ms at ${innerWidth}x${innerHeight}, ${Math.round(elapsed)} ms after show`;
     }
   });
@@ -73,8 +73,9 @@ export function sampleKeyboard() {
         failure ||= `Send clipped on rotation (${send?.left}–${send?.right} in ${panel?.left}–${panel?.right})`;
       }
       // Wait past the square transition frame before reporting portrait.
-      // Require a settled landscape on the first round trip.
-      if (wide && innerWidth === portraitWidth && innerHeight > portraitWidth && innerHeight < portraitHeight) {
+      // If WebKit skipped every wide frame, the keyboard events can still
+      // report a missed window so XCTest can try another turn.
+      if ((wide || (start && timing)) && innerWidth === portraitWidth && innerHeight > portraitWidth && innerHeight < portraitHeight) {
         wide = false;
         result.textContent = returns ? `Turn ${returns} ${timing}` : "Portrait keyboard";
         returns++;

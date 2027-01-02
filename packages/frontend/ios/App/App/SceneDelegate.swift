@@ -12,7 +12,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         #if DEBUG && targetEnvironment(simulator)
         if ProcessInfo.processInfo.environment["INSTAFY_IOS_CHAT_FIXTURE"] == "1" {
             NotificationCenter.default.addObserver(self, selector: #selector(returnToPortrait),
-                                                   name: UIResponder.keyboardDidShowNotification, object: nil)
+                                                   name: UIResponder.keyboardWillShowNotification, object: nil)
         }
         #endif
         // A link that started the app reaches the page once its view appears.
