@@ -386,7 +386,13 @@ test("the first wide iPhone draft fits while the keyboard turns", async ({ page 
   });
   // An ordinary keyboard opening in landscape can have the same dimensions.
   expect(await right()).toBeCloseTo(settled);
-  await page.locator("#root").evaluate(shell => delete shell.dataset.keyboardMoving);
+  // didShow can precede the landscape web view shrinking by another frame.
+  await page.locator("#root").evaluate(shell => {
+    delete shell.dataset.keyboardMoving;
+    shell.dataset.shortKeyboard = "true";
+  });
+  expect(await right()).toBeCloseTo(settled);
+  await page.locator("#root").evaluate(shell => delete shell.dataset.shortKeyboard);
   expect(await right()).toBeLessThanOrEqual(402);
   await page.setViewportSize({ width: 874, height: 194 });
   expect(await right()).toBeCloseTo(settled);

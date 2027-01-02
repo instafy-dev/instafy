@@ -109,7 +109,7 @@
    or the keyboard shrinks the viewport. Exclude ordinary openings. */
 @media (520px < width < 1024px) and (height >= 350px) {
   [data-iphone-keyboard] .studio-context-layout[data-keyboard-open]:not([data-rotating], [data-keyboard-moving="opening"])
-    .chat-composer-form:focus-within {
+    .chat-composer-form:focus-within:not([data-short-keyboard] *) {
     margin-inline-start: 0;
     width: 46%;
   }
