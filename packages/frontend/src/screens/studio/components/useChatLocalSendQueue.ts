@@ -72,7 +72,10 @@ function withoutAnswered(items: QueuedChatSendItem[], messages: readonly ChatMes
  * has opened another chat still changes the queue of its own.
  */
 export function useChatLocalSendQueue(keys: readonly string[] | null, messages: readonly ChatMessage[]) {
-  const kept = useSyncExternalStore(subscribe, () => (keys ? readQueue(keys) : NOTHING_QUEUED));
+  // Changing the snapshot reader itself forces an extra storage check after
+  // every render, including while typing. Always read live values when called.
+  const getQueue = useCallback(() => keys ? readQueue(keys) : NOTHING_QUEUED, [keys]);
+  const kept = useSyncExternalStore(subscribe, getQueue);
   const setQueue = useCallback((change: SetStateAction<QueuedChatSendItem[]>) => {
     if (keys) changeQueue(keys, change);
   }, [keys]);

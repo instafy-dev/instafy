@@ -17,10 +17,10 @@ export function useConversationRows({
   filter?: ChatListFilter;
 }) {
   const conversationTreeIndex = useMemo(() => {
-    const byId = new Map(conversations.map((conversation) => [conversation.localId, conversation] as const));
-    const indexById = new Map(conversations.map((conversation, index) => [conversation.localId, index] as const));
+    const byId = new Map<string, ConversationState>();
     const localIdByControllerId = new Map<string, string>();
     conversations.forEach((conversation) => {
+      byId.set(conversation.localId, conversation);
       if (conversation.controllerId) {
         localIdByControllerId.set(conversation.controllerId, conversation.localId);
       }
@@ -28,15 +28,16 @@ export function useConversationRows({
     const childrenById = new Map<string, string[]>();
     const parentLocalIdById = new Map<string, string | null>();
 
+    // Both roots and siblings inherit the supplied list order. Resolve
+    // parents in this second pass because a reply can precede its parent.
+    const roots: string[] = [];
     conversations.forEach((conversation) => {
+      if (byId.get(conversation.localId) !== conversation) return;
       const parentControllerId = conversation.parentConversationId;
-      if (!parentControllerId) {
-        parentLocalIdById.set(conversation.localId, null);
-        return;
-      }
-      const parentLocalId = localIdByControllerId.get(parentControllerId) ?? null;
+      const parentLocalId = parentControllerId && localIdByControllerId.get(parentControllerId);
       if (!parentLocalId || parentLocalId === conversation.localId) {
         parentLocalIdById.set(conversation.localId, null);
+        roots.push(conversation.localId);
         return;
       }
       parentLocalIdById.set(conversation.localId, parentLocalId);
@@ -44,26 +45,6 @@ export function useConversationRows({
       existing.push(conversation.localId);
       childrenById.set(parentLocalId, existing);
     });
-
-    childrenById.forEach((children, parentId) => {
-      const sorted = [...children].sort((a, b) => {
-        const aIndex = indexById.get(a) ?? Number.POSITIVE_INFINITY;
-        const bIndex = indexById.get(b) ?? Number.POSITIVE_INFINITY;
-        return aIndex - bIndex;
-      });
-      childrenById.set(parentId, sorted);
-    });
-
-    const roots = conversations
-      .filter((conversation) => {
-        return parentLocalIdById.get(conversation.localId) === null;
-      })
-      .map((conversation) => conversation.localId)
-      .sort((a, b) => {
-        const aIndex = indexById.get(a) ?? Number.POSITIVE_INFINITY;
-        const bIndex = indexById.get(b) ?? Number.POSITIVE_INFINITY;
-        return aIndex - bIndex;
-      });
 
     return { byId, childrenById, roots, parentLocalIdById };
   }, [conversations]);

@@ -1,6 +1,6 @@
-import { createPushRegistrationQueue, getNotificationSession, getPushSessionReader } from "./notificationSession";
+import { createPushRegistrationQueue, getNotificationSession, getPushSessionReader, type NotificationSession } from "./notificationSession";
 import { logNotificationDebug } from "./notificationsDebug";
-import { publishNotificationAccount, webPushOwnership } from "./notificationPresentation";
+import { webPushOwnership, webPushScope } from "./notificationPresentation";
 import {
   type WebPushSubscriptionPayload,
   controllerClient,
@@ -35,39 +35,67 @@ function hasGrantedNotificationPermission(): boolean {
   return Notification.permission === "granted";
 }
 
-async function getExistingServiceWorkerRegistration(): Promise<ServiceWorkerRegistration | null> {
-  if (!canUseWebPush()) {
-    return null;
-  }
-  try {
-    return (await navigator.serviceWorker.getRegistration("/")) ?? null;
-  } catch (_error) {
-    return null;
-  }
-}
-
 async function ensureServiceWorkerRegistration(): Promise<ServiceWorkerRegistration | null> {
   if (!canUseWebPush()) {
     return null;
   }
   try {
-    const registration = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
-    return await navigator.serviceWorker.ready.catch(() => registration);
+    const scope = webPushScope();
+    const registration = await navigator.serviceWorker.register("/sw.js", { scope });
+    // ready refers to the current document's worker, always the app scope.
+    if (scope === "/") return await navigator.serviceWorker.ready.catch(() => registration);
+    if (registration.scope !== location.origin + scope) return null;
+    if (registration.active) return registration;
+    const worker = registration.installing ?? registration.waiting;
+    if (!worker) return null;
+    return await new Promise<ServiceWorkerRegistration | null>((resolve) => {
+      const timeout = setTimeout(finish, 10_000);
+      function finish() {
+        clearTimeout(timeout);
+        worker?.removeEventListener("statechange", changed);
+        resolve(registration.active ? registration : null);
+      }
+      function changed() {
+        if (registration.active || worker?.state === "redundant") finish();
+      }
+      worker.addEventListener("statechange", changed);
+      changed();
+    });
   } catch (_error) {
     return null;
   }
 }
 
-async function loadExistingSubscription(): Promise<PushSubscription | null> {
-  const registration = await getExistingServiceWorkerRegistration();
-  if (!registration) {
-    return null;
-  }
+async function loadExistingSubscription(scope = webPushScope()): Promise<PushSubscription | null> {
+  if (!canUseWebPush()) return null;
   try {
+    const registration = await navigator.serviceWorker.getRegistration(scope);
+    // getRegistration falls back to the root when a login has no worker.
+    if (!registration || registration.scope !== location.origin + scope) return null;
     return await registration.pushManager.getSubscription();
-  } catch (_error) {
+  } catch {
     return null;
   }
+}
+
+// A detached endpoint may no longer be discoverable when the user clicks
+// Retry. Keep failures in this document only, scoped to the requesting login.
+const failedRemovals = new Map<string, Set<string>>();
+
+async function removeEndpoints({ userId, accessToken }: NotificationSession, retired: string[], current?: PushSubscription | null) {
+  const pending = failedRemovals.get(userId) ?? new Set<string>();
+  // The controller deletes only this user's endpoint. A different login may
+  // have reclaimed an older worker, so never unsubscribe it in the browser.
+  for (const sub of [current, ...await Promise.all(retired.map(loadExistingSubscription))]) {
+    if (sub?.endpoint) pending.add(sub.endpoint);
+  }
+  await Promise.all([...pending].map(async endpoint => {
+    const removed = await controllerClient.notifications.removeWebPushSubscription({ endpoint, accessToken });
+    if (removed.success) pending.delete(endpoint);
+  }));
+  if (pending.size && getNotificationSession()?.userId === userId) failedRemovals.set(userId, pending);
+  else failedRemovals.delete(userId);
+  return pending.size === 0;
 }
 
 export async function hasActiveWebPushSubscription(userId: string): Promise<boolean> {
@@ -84,29 +112,14 @@ export async function unregisterWebPushSubscription(session = getNotificationSes
   if (!canUseWebPush()) {
     return true;
   }
-  // Signing out of another tab must not unsubscribe this browser's owner.
-  const owner = await webPushOwnership(session?.userId);
-  if (owner?.registered && owner.registered !== session?.userId) return true;
-  const subscription = await loadExistingSubscription();
-  if (!subscription) {
-    return true;
-  }
-
   if (!session) return false;
-  const endpoint = typeof subscription.endpoint === "string" ? subscription.endpoint.trim() : "";
-  try {
-    await subscription.unsubscribe();
-  } catch {
-    // ignore unsubscribe failures
-  }
-  if (!endpoint) {
-    return false;
-  }
-
-  const removed = await mutateWebSubscription(() => controllerClient.notifications.removeWebPushSubscription({
-    endpoint, accessToken: session.accessToken,
-  }));
-  return removed.success;
+  const owner = await webPushOwnership({ release: session.userId });
+  const retired = owner?.retired ?? [];
+  const subscription = owner?.registered && owner.registered !== session.userId
+    ? null : await loadExistingSubscription();
+  if (!subscription && !retired.length && !failedRemovals.has(session.userId)) return true;
+  try { await subscription?.unsubscribe(); } catch { /* Still detach from the controller. */ }
+  return mutateWebSubscription(() => removeEndpoints(session, retired, subscription));
 }
 
 function extractSubscriptionPayload(subscription: PushSubscription): WebPushSubscriptionPayload | null {
@@ -188,7 +201,11 @@ export async function ensureWebPushSubscriptionRegistered(): Promise<boolean> {
       return false;
     }
     if (stored.success) {
-      await publishNotificationAccount(session.userId, { confirmedWebPush: true });
+      const owner = await webPushOwnership({ confirm: session.userId });
+      failedRemovals.get(session.userId)?.delete(payload.endpoint);
+      if (owner?.retired.length || failedRemovals.has(session.userId)) {
+        await removeEndpoints(session, owner?.retired ?? []);
+      }
     }
     logNotificationDebug("web push registration upsert result", {
       success: stored.success,

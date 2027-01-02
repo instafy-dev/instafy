@@ -439,7 +439,8 @@ const LEGACY_AUTOMATIONS_SHA256: &[&str] = &[
     "2668da7ef3b4c688bd5780f7f9af1a178aad59b9746daf43d0823eea963ab262", // v7
     "0a8b9af847f7fbb2b301f97910ce4420024176fd0d2bf2ab08e30ff880926fe0", // v8
     "3ddea65a56bf6204f64fca538d9058f8918ea413ebacc7d36142525a1c01a88f", // v9
-    "802a943686629f89350d8d67c17038bbbac4e3f885b44fc9f880fd390587f24b", // Before device-only browser guidance.
+    "802a943686629f89350d8d67c17038bbbac4e3f885b44fc9f880fd390587f24b", // v10
+    "1f8d73614d74aab8f9f42b5c989a7ed562ecebbd398c35cc2b33b2c9717bd99d", // v11
 ];
 const PERSISTENT_CONTEXTS_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -5153,6 +5154,7 @@ mod tests {
             "Scheduled runs cannot use a device browser sign-in",
             "instafy web read --fresh",
             "For ongoing alerts leave that flag off",
+            "Never start or resume a conversation goal to monitor",
             "Unless it is a space review, also say that each result appears in the automation's own chat",
         ] {
             assert!(flat.contains(needle), "{needle}");
