@@ -437,6 +437,7 @@ const LEGACY_AUTOMATIONS_SHA256: &[&str] = &[
     "88fd8efcaf05865f4ede08adb615fa5a35b58f81f9ba09f493cebe785c014e64", // v6
     // Before incoming events had a separate owner setup flow.
     "2668da7ef3b4c688bd5780f7f9af1a178aad59b9746daf43d0823eea963ab262", // v7
+    "0a8b9af847f7fbb2b301f97910ce4420024176fd0d2bf2ab08e30ff880926fe0", // v8
 ];
 const PERSISTENT_CONTEXTS_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -5029,6 +5030,11 @@ mod tests {
             "Check in less often, only on Fridays",
             "Remind me tonight at 22:30 UTC",
             "This weekend, after the workshop we discussed",
+            "Keep an eye on the queue and tell me when I need to decide.",
+            "Have @helper watch for changes to the plan.",
+            "I keep checking the board to see if a place opens up.",
+            "Notify me when the status changes.",
+            "Let me know if the deadline ever changes.",
         ] {
             let snapshot = super::super::format_project_memory_snapshot(workspace.path(), request)
                 .expect("reminder memory snapshot");
@@ -5057,7 +5063,7 @@ mod tests {
             let snapshot = super::super::format_project_memory_snapshot(workspace.path(), request)
                 .expect("repeat memory snapshot");
             for line in [
-                "create or update Instafy schedules, once an hour at most, from natural-language",
+                "create or update Instafy schedules, once an hour at most",
                 "For anything more often, ask, with buttons if you can, best first: “Every hour”, “Just once, now”, “Don't set it up”.",
             ] {
                 assert!(snapshot.text.contains(line), "{request}: {line}");
@@ -5128,6 +5134,10 @@ mod tests {
             "a run must never make one up",
             "every hour (24 runs a day) can use all of it",
             "never resumes a paused schedule",
+            "Never start recurring work on a hint",
+            "A decline changes nothing",
+            "--agent <handle>",
+            "--max-skipped-runs N",
             "Unless it is a space review, also say that each result appears in the automation's own chat",
         ] {
             assert!(flat.contains(needle), "{needle}");

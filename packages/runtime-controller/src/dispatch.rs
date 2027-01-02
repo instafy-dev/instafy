@@ -317,6 +317,8 @@ pub(crate) struct DispatchPromptNormalized {
     pub(crate) ask_agents_later: Option<JsonValue>,
     // Controller-only authority, never populated from request metadata.
     pub(crate) support_claim: Option<crate::automations::support::Claim>,
+    /// A saved schedule's selected agent. Never accepted from a dispatch request.
+    pub(crate) automation_agent_id: Option<Uuid>,
     /// Controller-private queue reservation ignored by that entry's own lane
     /// admission check. Browser payloads can never set this field.
     pub(crate) dispatch_queue_entry_id: Option<Uuid>,
@@ -353,7 +355,7 @@ pub(crate) struct DispatchPromptNormalized {
     pub(crate) claude_code_lane: Option<crate::claude_code_lane::LaneAdmission>,
 }
 
-fn normalize_agent_handle(raw: &str) -> Option<String> {
+pub(crate) fn normalize_agent_handle(raw: &str) -> Option<String> {
     let trimmed = raw.trim().trim_start_matches('@').trim().to_lowercase();
     if trimmed.is_empty() {
         return None;
@@ -2821,6 +2823,12 @@ pub(crate) async fn process_dispatch_prompt_timed(
         &login_uses,
     )
     .await?;
+    // The handle can have changed hands while a machine was starting.
+    if let Some(agent) = request.automation_agent_id {
+        if !matches!(agent_targets.as_slice(), [target] if target.agent_id == Some(agent)) {
+            return Err(crate::automations::selection::unavailable());
+        }
+    }
     if let Some(agent) = request.research_agent_id {
         research::check_target(agent, &agent_targets)?;
     }
@@ -5180,6 +5188,7 @@ pub(crate) fn normalize_dispatch_request(
         expected_lane_idle: false,
         ask_agents_later: None,
         support_claim: None,
+        automation_agent_id: None,
         dispatch_queue_entry_id: None,
         goal_wakeup: None,
         goal_parent_job_id: None,

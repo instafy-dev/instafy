@@ -1,11 +1,15 @@
 import { useStudioEditorDismissal } from "../../../navigation/useStudioEditorDismissal";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChatBubble, Clock, EditPencil, MoreHoriz, Pause, Play, Trash } from "iconoir-react";
+import { ChatBubble, Clock, EditPencil, MoreHoriz, NavArrowDown, Pause, Play, Trash } from "iconoir-react";
 import { MenuTrigger } from "react-aria-components";
 import { Button, IconButton } from "../../../components/Button";
 import { Field } from "../../../components/Field";
 import { Input } from "../../../components/Input";
+import { Select } from "../../../components/Select";
+import { getDefaultAssistantHandle, normalizeAgentHandle } from "../../../assistants/localBuiltInAssistantCatalog";
+import { turnEngineAgentAiOf } from "../../../features/turnEngineRegistry";
+import { isRecord } from "../../../utils/isRecord";
 import { SegmentedControl } from "../../../components/SegmentedControl";
 import { StudioDialogBody, StudioDialogFooter, StudioDialogHeader } from "../../../components/aria/StudioDialogLayout";
 import { SettingsFormActions } from "../../../components/SettingsFormActions";
@@ -15,6 +19,7 @@ import { MobileFocusDialog } from "../../../components/aria/MobileFocusDialog";
 import { useBreakpoint } from "../../../hooks/useBreakpoint";
 import { StudioPopover } from "../../../components/aria/StudioPopover";
 import { StudioMenu, StudioMenuItem, StudioMenuSeparator } from "../../../components/aria/StudioMenu";
+import { STUDIO_MENU_NATIVE_ROW_CLASS } from "../../../components/aria/studioMenuStyles";
 import { MenuItemContent } from "../../../components/MenuItemContent";
 import { Text } from "../../../components/Text";
 import { LoadingStatus } from "../../../components/LoadingStatus";
@@ -71,6 +76,8 @@ type AutomationDraft = {
   runtimeMode: ControllerAutomationRuntimeMode;
   runtimeProvider: string;
   silentWhenNothingToReport: boolean;
+  maxSkippedRuns: number;
+  agentHandle: string | null;
   enabled: boolean;
 };
 
@@ -234,6 +241,15 @@ function formatDateTimeLocalInTimeZone(date: Date, timeZone: string): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
+// An empty value selects the default. Multiple targets cannot choose one next check.
+function savedAgentHandle(automation: ControllerAutomation): string | null {
+  const selection = automation.metadata.agentSelection;
+  if (!isRecord(selection)) return "";
+  const handles = Array.isArray(selection.mentions) && selection.mentions.length ? selection.mentions : selection.active;
+  if (!Array.isArray(handles) || !handles.length) return "";
+  return handles.length === 1 && typeof handles[0] === "string" ? normalizeAgentHandle(handles[0]) : null;
+}
+
 function draftFromAutomation(automation: ControllerAutomation): AutomationDraft {
   const timezone = automation.timezone?.trim() || localTimezone();
   const runAtSource = automation.runAt ?? automation.nextRunAt ?? null;
@@ -255,6 +271,8 @@ function draftFromAutomation(automation: ControllerAutomation): AutomationDraft 
     runtimeMode: automation.runtimeMode,
     runtimeProvider: automation.runtimeProvider ?? "",
     silentWhenNothingToReport: automation.silentWhenNothingToReport,
+    maxSkippedRuns: automation.maxSkippedRuns ?? 0,
+    agentHandle: savedAgentHandle(automation),
     enabled: automation.status === "active",
   };
 }
@@ -274,6 +292,8 @@ function emptyDraft(): AutomationDraft {
     runtimeMode: "auto",
     runtimeProvider: "",
     silentWhenNothingToReport: false,
+    maxSkippedRuns: 0,
+    agentHandle: "",
     enabled: true,
   };
 }
@@ -404,6 +424,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
       edited.scheduleKind === "once" && edited.runAtLocal === opened.runAtLocal;
     setDraft((prev) => {
       const next = { ...prev, ...change };
+      if (next.scheduleKind === "once") next.maxSkippedRuns = 0;
       return isOver && hasOldTime(next) !== hasOldTime(prev) ? { ...next, enabled: !hasOldTime(next) } : next;
     });
   };
@@ -435,6 +456,26 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
   const supportIntake = editing?.supportIntake;
   const eventDraft = draft.scheduleKind === "event";
   const eventBased = eventDraft || Boolean(supportIntake);
+  const ownPrompt = editing?.mode === "prompt" && editing.resultVisibility === "private" &&
+    userId && editing.userId === userId && editing.projectId === activeProjectId;
+  const agents = useQuery({
+    queryKey: ["automation-agents", userId, activeProjectId],
+    enabled: Boolean(editorOpen && !eventBased && userId && activeProjectId),
+    queryFn: async () => {
+      const result = await controllerClient.agents.list({ projectId: activeProjectId });
+      return result.success ? result.agents : [];
+    },
+  }).data ?? [];
+  const defaultHandle = getDefaultAssistantHandle();
+  const agent = draft.agentHandle === null ? undefined
+    : agents.find(({ handle }) => handle.toLowerCase() === (draft.agentHandle || defaultHandle));
+  const otherAgents = agents.filter(({ handle }) => handle.toLowerCase() !== defaultHandle);
+  const chooseAgent = !eventBased && !draft.id && otherAgents.length > 0;
+  const agentCanSkip = agent && !turnEngineAgentAiOf(agent.provider);
+  // Owners can revoke a saved allowance even if the agent is unavailable.
+  const showSkipLimit = !eventBased && (!draft.id || ownPrompt) && draft.silentWhenNothingToReport &&
+    (draft.scheduleKind === "hourly" || draft.scheduleKind === "weekly") &&
+    draft.agentHandle !== null && (agentCanSkip || initialDraft.current.maxSkippedRuns > 0);
 
   const isSavedEventDraft = (item: ControllerAutomation) =>
     item.scheduleKind === "event" && item.mode === "prompt" && item.resultVisibility === "private" &&
@@ -484,6 +525,10 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
       const runtimeProvider = draft.runtimeProvider.trim() || null;
       const status: ControllerAutomationStatus = draft.enabled ? "active" : "paused";
 
+      // A stale editor must not overwrite an owner's later timing choice.
+      const limit = (!draft.id || ownPrompt) && draft.maxSkippedRuns !== before.maxSkippedRuns
+        ? draft.maxSkippedRuns : undefined;
+      let saved: ControllerAutomation | null = null;
       if (draft.id && eventBased) {
         // Support checks the exact prompt, including any final newline.
         const rename = name !== before.name.trim();
@@ -504,7 +549,8 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
           throw new Error("Couldn’t confirm the save. Check the automation before editing again.");
         }
       } else if (draft.id) {
-        await controllerClient.automations.update({
+        saved = await controllerClient.automations.update({
+          ...(limit !== undefined && { maxSkippedRuns: limit }),
           automationId: draft.id,
           name,
           promptText,
@@ -529,7 +575,9 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
           throw new Error("Couldn’t confirm the draft. Check Automations before saving again.");
         }
       } else {
-        await controllerClient.automations.create({
+        saved = await controllerClient.automations.create({
+          ...(limit !== undefined && { maxSkippedRuns: limit }),
+          ...(draft.agentHandle && { metadata: { agentSelection: { active: [draft.agentHandle] } } }),
           projectId: activeProjectId,
           name,
           promptText,
@@ -550,7 +598,15 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
       await queryClient.invalidateQueries({ queryKey, exact: true });
       if (!mountedRef.current) return;
       setEditorOpen(false);
-      showStatus(eventDraft ? "Private draft saved." : "Automation saved.", "success", 2500);
+      // Older controllers may accept creation and silently ignore new fields.
+      // Refresh and close so retrying the form cannot create a duplicate.
+      if (limit !== undefined && saved?.maxSkippedRuns !== limit) {
+        showStatus("Couldn’t confirm the skip limit. Check the schedule in Automations.", "warning", 6000);
+      } else if (!draft.id && draft.agentHandle && (!saved || savedAgentHandle(saved) !== draft.agentHandle)) {
+        showStatus("Couldn’t confirm the selected agent. Check the schedule in Automations.", "warning", 6000);
+      } else {
+        showStatus(eventDraft ? "Private draft saved." : "Automation saved.", "success", 2500);
+      }
     } catch (error) {
       if (!mountedRef.current) return;
       const message = error instanceof Error ? error.message : String(error);
@@ -629,38 +685,23 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
     }
   };
 
+  // Reveal saved overrides on open. Editing the draft should leave the disclosure alone.
+  const opened = initialDraft.current;
+  const showAdvanced = opened.runtimeMode !== "auto" || Boolean(opened.runtimeProvider.trim()) || opened.maxSkippedRuns > 0;
   const scheduledSettings = !eventBased && (
-      <>
-        <div className="grid gap-4 md:grid-cols-2">
-          <SegmentedControl<ControllerAutomationScheduleKind>
-            label="Schedule"
-            isDisabled={saving}
-            value={draft.scheduleKind}
-            onChange={(value) => changeSchedule({ scheduleKind: value })}
-            options={[
-              { value: "once", label: "Once" },
-              { value: "weekly", label: "Weekly" },
-              { value: "hourly", label: "Interval" },
-            ]}
-          />
-
-          <SegmentedControl<ControllerAutomationRuntimeMode>
-            label="Machine"
-            isDisabled={saving}
-            value={draft.runtimeMode}
-            onChange={(value) => setDraft((prev) => ({ ...prev, runtimeMode: value }))}
-            options={[
-              { value: "auto", label: MACHINE_LABELS.auto.choice },
-              { value: "hosted", label: MACHINE_LABELS.hosted.choice },
-              {
-                value: "existing",
-                label: MACHINE_LABELS.existing.choice,
-                ariaLabel: MACHINE_LABELS.existing.ariaLabel,
-              },
-            ]}
-          />
-        </div>
-
+    <>
+      <div className="space-y-3">
+        <SegmentedControl<ControllerAutomationScheduleKind>
+          label={`Schedule · ${draft.timezone.trim() || "UTC"}`}
+          isDisabled={saving}
+          value={draft.scheduleKind}
+          onChange={(value) => changeSchedule({ scheduleKind: value })}
+          options={[
+            { value: "once", label: "Once" },
+            { value: "weekly", label: "Weekly" },
+            { value: "hourly", label: "Interval" },
+          ]}
+        />
         {draft.scheduleKind === "once" ? (
           <Field label="Run at" htmlFor={`${fieldId}-run-at`}>
             <Input
@@ -674,7 +715,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
           </Field>
         ) : draft.scheduleKind === "weekly" ? (
           <fieldset className="min-w-0 space-y-3">
-            <Text as="legend" variant="caption" tone="muted" className="mb-3">Weekly schedule</Text>
+            <legend className="sr-only">Weekly schedule</legend>
             <div className="flex flex-wrap items-center gap-2">
               {WEEK_DAYS.map((day) => {
                 const active = draft.byDay.includes(day.code);
@@ -704,7 +745,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
                 );
               })}
             </div>
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-2 gap-3">
               <Field label="Hour (0-23)" htmlFor={`${fieldId}-hour`}>
                 <Input
                   id={`${fieldId}-hour`}
@@ -738,12 +779,83 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
             id={`${fieldId}-interval`}
             projectId={activeProjectId}
             userId={userId}
+            agent={agent}
+            maySkip={draft.maxSkippedRuns > 0}
             value={draft.intervalHours}
             onChange={(intervalHours) => setDraft((prev) => ({ ...prev, intervalHours }))}
           />
         )}
-
-        <div className="grid gap-3 md:grid-cols-2">
+      </div>
+      <div className="space-y-3">
+        <Checkbox
+          isSelected={draft.enabled}
+          onChange={(value) => setDraft((prev) => ({ ...prev, enabled: value }))}
+          label="Enable scheduled runs"
+          data-testid="automation-enabled-checkbox"
+          description="Changes apply when you save."
+          isDisabled={saving}
+        />
+        <Checkbox
+          isSelected={draft.silentWhenNothingToReport}
+          onChange={(value) =>
+            setDraft((prev) => ({ ...prev, silentWhenNothingToReport: value, maxSkippedRuns: 0 }))
+          }
+          label="Only notify me when there’s something to report"
+          description="Errors still appear."
+          isDisabled={saving}
+          data-testid="automation-silent-when-nothing-to-report-toggle"
+        />
+      </div>
+      <details className="group" data-testid="automation-advanced" open={showAdvanced}>
+        <summary
+          className={`${STUDIO_MENU_NATIVE_ROW_CLASS} list-none [&::-webkit-details-marker]:hidden`}
+          data-testid="automation-advanced-toggle"
+        >
+          <MenuItemContent end={<NavArrowDown className="transition-transform group-open:rotate-180 motion-reduce:transition-none" aria-hidden="true" />}>
+            Advanced
+          </MenuItemContent>
+        </summary>
+        <div className="grid gap-3 pt-3 md:grid-cols-2">
+          <Field label="Timezone" htmlFor={`${fieldId}-timezone`}>
+            <Input
+              id={`${fieldId}-timezone`}
+              value={draft.timezone}
+              onChange={(e) => setDraft((prev) => ({ ...prev, timezone: e.target.value }))}
+              placeholder="America/New_York"
+              data-testid="automation-timezone-input"
+            />
+          </Field>
+          {showSkipLimit ? (
+            <Field label="After a quiet check" htmlFor={`${fieldId}-skip`}>
+              <Select id={`${fieldId}-skip`} value={draft.maxSkippedRuns} disabled={saving}
+                onChange={(e) => setDraft((prev) => ({ ...prev, maxSkippedRuns: Number(e.target.value) }))}
+                data-testid="automation-max-skipped-runs">
+                <option value="0">Keep the schedule</option>
+                {Array.from({ length: 7 }, (_, index) => (
+                  <option key={index} value={index + 1} disabled={!agentCanSkip}>
+                    {index === 0 ? "May skip 1 check" : `May skip up to ${index + 1} checks`}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          ) : null}
+        </div>
+        <div className="grid gap-3 pt-3 md:grid-cols-2">
+          <SegmentedControl<ControllerAutomationRuntimeMode>
+            label="Machine"
+            isDisabled={saving}
+            value={draft.runtimeMode}
+            onChange={(value) => setDraft((prev) => ({ ...prev, runtimeMode: value }))}
+            options={[
+              { value: "auto", label: MACHINE_LABELS.auto.choice },
+              { value: "hosted", label: MACHINE_LABELS.hosted.choice },
+              {
+                value: "existing",
+                label: MACHINE_LABELS.existing.choice,
+                ariaLabel: MACHINE_LABELS.existing.ariaLabel,
+              },
+            ]}
+          />
           <Field label="Machine provider (optional)" htmlFor={`${fieldId}-provider`}>
             <Input
               id={`${fieldId}-provider`}
@@ -752,33 +864,15 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
               data-testid="automation-runtime-provider-input"
             />
           </Field>
-          <div className="flex items-end">
-            <Checkbox
-              isSelected={draft.enabled}
-              onChange={(value) => setDraft((prev) => ({ ...prev, enabled: value }))}
-              label="Enable scheduled runs"
-              data-testid="automation-enabled-checkbox"
-              description="Changes apply when you save. Clear this to pause scheduled runs."
-              isDisabled={saving}
-            />
-          </div>
         </div>
-
-        <Checkbox
-          isSelected={draft.silentWhenNothingToReport}
-          onChange={(value) =>
-            setDraft((prev) => ({ ...prev, silentWhenNothingToReport: value }))
-          }
-          label="Only notify me when there’s something to report"
-          description="Changes apply when you save. Successful runs with no findings stay quiet; errors and real results still appear."
-          isDisabled={saving}
-          data-testid="automation-silent-when-nothing-to-report-toggle"
-        />
-      </>
+      </details>
+    </>
   );
 
   const editorTitle = eventDraft ? "Incoming reports" : draft.id ? "Edit automation" : "Create automation";
-  const editorDescription = eventDraft ? "Private draft · Paused" : "Runs in a private thread.";
+  const editorDescription = eventDraft ? "Private draft · Paused"
+    : ownPrompt && draft.agentHandle ? `Runs as @${draft.agentHandle} in a private thread.`
+    : "Runs in a private thread.";
   const editorBody = (
     <StudioDialogBody scrollable={desktopEditor}>
       <SettingsFormLayout>
@@ -788,7 +882,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
             Repository access alone cannot deliver GitHub Issues.
           </Text>
         ) : null}
-        <div className={eventDraft ? undefined : "grid gap-3 md:grid-cols-2"}>
+        <div className={chooseAgent || supportIntake ? "grid gap-3 md:grid-cols-2" : undefined}>
           <Field label="Name" htmlFor={`${fieldId}-name`}>
             <Input
               id={`${fieldId}-name`}
@@ -798,22 +892,31 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
               data-testid="automation-name-input"
             />
           </Field>
-          {eventDraft ? null : editing && supportIntake ? (
+          {chooseAgent ? (
+            <Field label="Agent" htmlFor={`${fieldId}-agent`}>
+              <Select id={`${fieldId}-agent`} value={draft.agentHandle ?? ""} disabled={saving}
+                data-testid="automation-agent"
+                onChange={(e) => {
+                  const agentHandle = e.target.value;
+                  const selected = agents.find(({ handle }) => handle === (agentHandle || defaultHandle));
+                  setDraft((prev) => ({
+                    ...prev, agentHandle,
+                    maxSkippedRuns: selected && !turnEngineAgentAiOf(selected.provider) ? prev.maxSkippedRuns : 0,
+                  }));
+                }}>
+                <option value="">@{defaultHandle}</option>
+                {otherAgents.map(({ handle, displayName }) => (
+                  <option key={handle} value={handle}>{displayName ? `${displayName} (@${handle})` : `@${handle}`}</option>
+                ))}
+              </Select>
+            </Field>
+          ) : null}
+          {editing && supportIntake ? (
             <div className="space-y-1">
               <Text variant="caption" tone="muted">Triggered by Support reports</Text>
               <Text>{SUPPORT_INTAKE_LABELS[supportIntake]} · {getAutomationScheduleLabel(editing)}</Text>
             </div>
-          ) : (
-            <Field label="Timezone" htmlFor={`${fieldId}-timezone`}>
-              <Input
-                id={`${fieldId}-timezone`}
-                value={draft.timezone}
-                onChange={(e) => setDraft((prev) => ({ ...prev, timezone: e.target.value }))}
-                placeholder="America/New_York"
-                data-testid="automation-timezone-input"
-              />
-            </Field>
-          )}
+          ) : null}
         </div>
 
         <Field label="Prompt" htmlFor={`${fieldId}-prompt`}>
@@ -821,14 +924,13 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
             id={`${fieldId}-prompt`}
             value={draft.promptText}
             onChange={(e) => setDraft((prev) => ({ ...prev, promptText: e.target.value }))}
-            rows={8}
+            rows={eventBased ? 8 : 4}
             placeholder={eventBased ? "What should Instafy do with an eligible report?" : "What should Instafy do on schedule?"}
             data-testid="automation-prompt-input"
           />
         </Field>
         {scheduledSettings}
-        {editing?.mode === "prompt" && editing.resultVisibility === "private" &&
-          userId && editing.userId === userId && editing.projectId === activeProjectId ? (
+        {editing && ownPrompt ? (
           <AutomationConnections
             key={editing.id}
             automation={editing}

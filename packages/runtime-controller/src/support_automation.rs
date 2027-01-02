@@ -224,7 +224,7 @@ pub(super) async fn require_private_thread(
             &[&conversation, &project, &owner],
         )
         .await
-        .map_err(|_| internal_error("failed to lock support thread"))?;
+        .map_err(|_| internal_error("failed to lock automation thread"))?;
     let has_owner_only: bool = transaction
         .query_one(
             "select count(*)=1 and bool_and(user_id=$2 and role='owner')
@@ -232,10 +232,10 @@ pub(super) async fn require_private_thread(
             &[&conversation, &owner],
         )
         .await
-        .map_err(|_| internal_error("failed to check support thread"))?
+        .map_err(|_| internal_error("failed to check automation thread"))?
         .get(0);
     if thread.is_none() || !has_owner_only {
-        return Err(crate::forbidden("private support thread unavailable"));
+        return Err(crate::forbidden("private automation thread unavailable"));
     }
     Ok(())
 }

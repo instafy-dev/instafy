@@ -49,6 +49,7 @@ function startMockController(token: string, initialAutomations: MockAutomation[]
     automations: [...initialAutomations] as MockAutomation[],
     eventResponse: { status: 200, body: {} as unknown },
     eventBodies: [] as string[],
+    ignoreMaxSkippedRuns: false,
     createBodies: [] as Record<string, unknown>[],
     updateBodies: [] as Array<{ automationId: string; body: Record<string, unknown> }>,
     requests: [] as Array<{ method: string | undefined; url: string | undefined; authorization: string | undefined }>,
@@ -62,7 +63,7 @@ function startMockController(token: string, initialAutomations: MockAutomation[]
       return;
     }
 
-    if (req.url?.startsWith("/support/automation-events/")) {
+    if (req.url?.startsWith("/support/automation-events/") || req.url === "/automations/current/defer") {
       state.eventBodies.push(await readAll(req));
       res.writeHead(state.eventResponse.status, { "content-type": "application/json", location: "/redirected" });
       res.end(JSON.stringify(state.eventResponse.body));
@@ -82,6 +83,8 @@ function startMockController(token: string, initialAutomations: MockAutomation[]
       const created = automationPayload({
         name: typeof body.name === "string" ? body.name : "Created automation",
         mode: body.mode ?? "prompt",
+        metadata: body.metadata,
+        maxSkippedRuns: state.ignoreMaxSkippedRuns ? undefined : body.maxSkippedRuns,
         scheduleKind: body.scheduleKind,
         intervalHours: body.intervalHours,
         timezone: body.timezone,
@@ -185,6 +188,131 @@ function automationArgs(controllerUrl: string, token: string): string[] {
 }
 
 describe("automations cli", () => {
+  async function jobFixture() {
+    const { server, state } = startMockController("scoped-job-token");
+    await once(server, "listening");
+    const address = server.address() as { port: number };
+    const env = {
+      RUNTIME_ID: randomUUID(), INSTAFY_CONVERSATION_ID: randomUUID(),
+      CONTROLLER_BASE_URL: `http://127.0.0.1:${address.port}`, CONTROLLER_ACCESS_TOKEN: "scoped-job-token",
+      INSTAFY_ACCESS_TOKEN: "personal-token", RUNTIME_ACCESS_TOKEN: "machine-token",
+      INSTAFY_SERVER_URL: "http://127.0.0.1:1",
+    };
+    return { server, state, env };
+  }
+
+  it("keeps a private responsibility with the selected agent and edits just its skip limit", async () => {
+    const { server, state, projectId } = startMockController("user-token");
+    await once(server, "listening");
+    try {
+      const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+      const args = controllerArgs(projectId, url, "user-token");
+      const result = await execCli(["automations", "create", "--name", "Follow up", "--prompt", "Check for updates",
+        "--agent", "@Test_Agent", "--silent-when-nothing-to-report", "--max-skipped-runs", "7", ...args, "--json"]);
+      expect(result.code, result.stderr).toBe(0);
+      expect(state.createBodies[0]).toMatchObject({
+        metadata: { agentSelection: { active: ["test_agent"] } }, maxSkippedRuns: 7, silentWhenNothingToReport: true,
+      });
+      const { id } = JSON.parse(result.stdout);
+      const list = await execCli(["automations", "list", ...args, "--json"]);
+      expect(JSON.parse(list.stdout)[0]).toMatchObject({ maxSkippedRuns: 7, agent: "test_agent" });
+      const human = await execCli(["automations", "list", ...args]);
+      expect(human.stdout).toContain("@test_agent");
+      expect(human.stdout).toContain("skip limit 7");
+      for (const limit of [2, 0]) {
+        const updated = await execCli(["automations", "update", id, "--max-skipped-runs", String(limit), ...automationArgs(url, "user-token")]);
+        expect(updated.code, updated.stderr).toBe(0);
+      }
+      expect(state.updateBodies.map(r => r.body)).toEqual([{ maxSkippedRuns: 2 }, { maxSkippedRuns: 0 }]);
+    } finally { await closeServer(server); }
+  });
+
+  it("warns about a possible saved schedule when an older server drops the limit, without retrying", async () => {
+    const { server, state, projectId } = startMockController("user-token");
+    await once(server, "listening");
+    try {
+      state.ignoreMaxSkippedRuns = true;
+      const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+      const result = await execCli(["automations", "create", "--name", "Check", "--prompt", "Review changes",
+        "--silent-when-nothing-to-report", "--max-skipped-runs", "1", ...controllerArgs(projectId, url, "user-token"), "--json"]);
+      expect(result.code).not.toBe(0);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain("may have been saved");
+      expect(state.createBodies).toHaveLength(1);
+    } finally { await closeServer(server); }
+  });
+
+  it("rejects malformed or incompatible settings before creating an automation", async () => {
+    const { server, state, projectId } = startMockController("user-token");
+    await once(server, "listening");
+    try {
+      const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+      const quiet = ["--silent-when-nothing-to-report", "--max-skipped-runs", "1"];
+      for (const flags of [
+        ["--agent", ""], ["--agent", "@!bad"], ["--agent", "agi", "--share-results"],
+        ["--max-skipped-runs", "2"], [...quiet, "--share-results"], [...quiet, "--schedule-kind", "once", "--run-at", "2030-01-01T00:00:00Z"],
+        ["--silent-when-nothing-to-report", "--max-skipped-runs", "8"], ["--silent-when-nothing-to-report", "--max-skipped-runs", "1.5"],
+        ["--mode", "space_review", "--agent", "agi"], ["--mode", "space_review", ...quiet],
+      ]) {
+        const prompt = flags.includes("--mode") ? [] : ["--prompt", "Check changes"];
+        const result = await execCli(["automations", "create", "--name", "Check", ...prompt, ...flags, ...controllerArgs(projectId, url, "user-token")]);
+        expect(result.code, flags.join(" ")).not.toBe(0);
+      }
+      for (const flags of [["--no-silent-when-nothing-to-report"], ["--share-results"], ["--schedule-kind", "once"]]) {
+        const result = await execCli(["automations", "update", randomUUID(), "--max-skipped-runs", "1", ...flags, ...automationArgs(url, "user-token")]);
+        expect(result.code, flags.join(" ")).not.toBe(0);
+      }
+      expect(state.requests).toEqual([]);
+    } finally { await closeServer(server); }
+  });
+
+  describe("defer the running automation", () => {
+    const args = ["automations", "defer", "--skip", "2", "--json"];
+    const receipt = { skip: 2, nextRunAt: "2030-01-02T03:04:05.123456+00:00" };
+
+    it("uses only the current job and returns only a confirmed request", async () => {
+      const { server, state, env } = await jobFixture();
+      try {
+        state.eventResponse.body = { ...receipt, privateNote: "private" };
+        const result = await execCli(args, env);
+        expect(result.code, result.stderr).toBe(0);
+        expect(JSON.parse(result.stdout)).toEqual(receipt);
+        expect(state.requests).toEqual([{ method: "POST", url: "/automations/current/defer", authorization: "Bearer scoped-job-token" }]);
+        expect(state.eventBodies.map(b => JSON.parse(b))).toEqual([{ skip: 2 }]);
+      } finally { await closeServer(server); }
+    });
+
+    it("rejects token overrides, human sessions, machine credentials and invalid counts locally", async () => {
+      const { server, state, env } = await jobFixture();
+      try {
+        for (const more of [["--access-token", "user-token"], ["--server-url", env.CONTROLLER_BASE_URL], [randomUUID()]]) {
+          expect((await execCli([...args, ...more], env)).code).not.toBe(0);
+        }
+        for (const n of ["", "0", "1.5", "8"]) {
+          expect((await execCli(["automations", "defer", "--skip", n], env)).code).not.toBe(0);
+        }
+        for (const context of [{ RUNTIME_ID: "" }, { INSTAFY_CONVERSATION_ID: "", RUNTIME_LEASE_ID: randomUUID() }, { CONTROLLER_ACCESS_TOKEN: "" }]) {
+          expect((await execCli(args, { ...env, ...context })).code).not.toBe(0);
+        }
+        expect(state.requests).toEqual([]);
+      } finally { await closeServer(server); }
+    });
+
+    it("rejects redirects, authorization errors and incompatible receipts", async () => {
+      const { server, state, env } = await jobFixture();
+      try {
+        for (const [status, body] of [[307, receipt], [403, { message: "private" }], [200, { ...receipt, skip: 1 }], [200, { ...receipt, nextRunAt: "unknown" }]] as const) {
+          state.eventResponse = { status, body };
+          const result = await execCli(args, env);
+          expect(result.code).not.toBe(0);
+          expect(result.stdout).toBe("");
+          expect(result.stderr).not.toContain("private");
+        }
+        expect(state.requests).toHaveLength(4);
+      } finally { await closeServer(server); }
+    });
+  });
+
   describe("job-bound support events", () => {
     const eventId = randomUUID();
     const args = ["automations", "claim-support-event", eventId, "--json"];
@@ -195,21 +323,8 @@ describe("automations cli", () => {
     };
     const receipt = { ...event, claimed: true };
 
-    async function fixture() {
-      const { server, state } = startMockController("scoped-job-token");
-      await once(server, "listening");
-      const address = server.address() as { port: number };
-      const env = {
-        RUNTIME_ID: randomUUID(), INSTAFY_CONVERSATION_ID: randomUUID(),
-        CONTROLLER_BASE_URL: `http://127.0.0.1:${address.port}`, CONTROLLER_ACCESS_TOKEN: "scoped-job-token",
-        INSTAFY_ACCESS_TOKEN: "personal-token", RUNTIME_ACCESS_TOKEN: "machine-token",
-        INSTAFY_SERVER_URL: "http://127.0.0.1:1",
-      };
-      return { server, state, env };
-    }
-
     it("posts only the event ID to the job controller and prints only the receipt", async () => {
-      const { server, state, env } = await fixture();
+      const { server, state, env } = await jobFixture();
       try {
         for (const kind of ["submitted", "follow_up", "reopened"]) {
           const expected = { ...receipt, kind, action: kind === "submitted" ? "investigate" : "reconcile" };
@@ -227,7 +342,7 @@ describe("automations cli", () => {
     });
 
     it("read-support-reproduction returns only the untrusted steps and event context without claiming", async () => {
-      const { server, state, env } = await fixture();
+      const { server, state, env } = await jobFixture();
       try {
         for (const [kind, steps] of [
           ["submitted", "Tap Settings.\n\tChoose Support."],
@@ -262,7 +377,7 @@ describe("automations cli", () => {
         ),
       },
     ])("read-support-reproduction rejects $reason without echoing errors", async ({ responses }) => {
-      const { server, state, env } = await fixture();
+      const { server, state, env } = await jobFixture();
       try {
         for (const [status, patch] of responses) {
           state.eventResponse = { status, body: { ...event, untrustedSteps: "private scoped-job-token", ...patch } };
@@ -278,7 +393,7 @@ describe("automations cli", () => {
 
     it.each(["claim-support-event", "read-support-reproduction"])("%s requires a job binding and rejects unsafe arguments", async (name) => {
       const command = ["automations", name, eventId, "--json"];
-      const { server, state, env } = await fixture();
+      const { server, state, env } = await jobFixture();
       try {
         const cases: Array<[string[], NodeJS.ProcessEnv]> = [
           [command, { RUNTIME_ID: "" }],
@@ -303,7 +418,7 @@ describe("automations cli", () => {
     });
 
     it("does not follow redirects, retry, or echo refused, malformed or mismatched claims", async () => {
-      const { server, state, env } = await fixture();
+      const { server, state, env } = await jobFixture();
       try {
         for (const [status, patch] of [
           [307, {}], [401, {}], [409, {}], [200, { claimed: false }],
@@ -537,6 +652,28 @@ describe("automations cli", () => {
     } finally {
       await closeServer(server);
     }
+  });
+
+  it("shows prompt text for matching schedules only when requested in JSON", async () => {
+    const { server, projectId } = startMockController("user-token", [
+      automationPayload({ promptText: "Review upstream changes." }),
+      automationPayload({ promptText: "Review local changes." }),
+      automationPayload({ mode: "space_review", promptText: "Managed instructions" }),
+      automationPayload({ scheduleKind: "event", promptText: "Event instructions" }),
+    ]);
+    await once(server, "listening");
+    try {
+      const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+      const args = ["automations", "list", ...controllerArgs(projectId, url, "user-token")];
+      const plain = await execCli([...args, "--json"]);
+      expect(plain.code, plain.stderr).toBe(0);
+      expect(plain.stdout).not.toContain("promptText");
+      const detailed = await execCli([...args, "--json", "--include-prompts"]);
+      expect(detailed.code, detailed.stderr).toBe(0);
+      expect(JSON.parse(detailed.stdout).map((row: MockAutomation) => row.promptText))
+        .toEqual(["Review upstream changes.", "Review local changes.", undefined, undefined]);
+      expect((await execCli([...args, "--include-prompts"])).stderr).toContain("requires --json");
+    } finally { await closeServer(server); }
   });
 
   it("lists review mode and defaults legacy records to prompt mode", async () => {

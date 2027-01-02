@@ -13006,6 +13006,13 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
 
         let mut runtime_section = String::from("\nRuntime context:\n");
         let _ = writeln!(runtime_section, "- Project ID: {project_id}");
+        if let Some(handle) = extract_agent_metadata(job)
+            .and_then(|agent| agent.get("handle"))
+            .and_then(JsonValue::as_str)
+            .and_then(normalize_codex_agent_handle)
+        {
+            let _ = writeln!(runtime_section, "- Current agent: @{handle}");
+        }
         let _ = writeln!(runtime_section, "- Conversation ID: {conversation_id}");
         let _ = writeln!(runtime_section, "- Run ID: {run_id}");
         append_prompt_section(
@@ -14120,6 +14127,21 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
             "latestUserRequest",
             &latest_request_section,
         );
+
+        // A successful check with no match is still an observation. Explain how to
+        // return it without turning the ordinary evidence summary into a notification.
+        if choice_question::is_scheduled_run(job)
+            && controller_lets_the_turn_decline(job)
+            && job.payload["metadata"]["groupParticipation"]["reason"].as_str()
+                == Some("automation_nothing_to_report")
+        {
+            append_prompt_section(
+                &mut prompt,
+                &mut prompt_section_metrics,
+                "quietAutomation",
+                "\nEvery visible answer sends a notification. Report findings that meet the requested condition, errors, incomplete checks and changes you made. If the check succeeded with nothing to report, return exactly NO_RESPONSE (in `summary` for JSON, with empty files and actions). This replaces the usual evidence summary. An all-clear or confirmation that nothing matched would notify the person.\n",
+            );
+        }
 
         if let Some(observation) = routing_pre_observation {
             append_prompt_section(

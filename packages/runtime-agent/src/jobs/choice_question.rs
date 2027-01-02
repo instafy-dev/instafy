@@ -43,7 +43,7 @@ pub(super) fn offered(job: &LeaseJob) -> bool {
 }
 
 /// An automation's run that posts its result in the automation's chat, so not a space review.
-fn is_scheduled_run(job: &LeaseJob) -> bool {
+pub(super) fn is_scheduled_run(job: &LeaseJob) -> bool {
     let metadata = &job.payload["metadata"];
     job_is_an_automations_run(job)
         && metadata["spaceReview"].is_null()

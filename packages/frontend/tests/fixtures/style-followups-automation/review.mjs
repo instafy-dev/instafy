@@ -90,7 +90,9 @@ try {
   await page.getByTestId("automation-prompt-input").focus();
   for (const height of [400, 220]) {
     await page.setViewportSize({ width: 390, height });
-    await page.getByTestId("automation-runtime-provider-input").fill("fixture-only");
+    const provider = page.getByTestId("automation-runtime-provider-input");
+    if (!await provider.isVisible()) await page.getByTestId("automation-advanced-toggle").click();
+    await provider.fill("fixture-only");
     await page.getByTestId("automation-save-button").scrollIntoViewIfNeeded();
     await page.getByTestId("automation-save-button").click();
     await expect(page.getByRole("dialog", { name: "Automation editor", exact: true })).not.toBeVisible();

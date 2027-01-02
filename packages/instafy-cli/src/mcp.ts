@@ -41,6 +41,7 @@ import {
   resolveConfiguredAccessToken,
   resolveConfiguredControllerUrl,
 } from "./config.js";
+import { AGENT_HANDLE } from "./agent-handle.js";
 import { findProjectManifest } from "./project-manifest.js";
 
 const SERVER_NAME = "instafy";
@@ -243,8 +244,7 @@ const UUID = new RegExp(UUID_PATTERN);
 // `conversation show` treats only an RFC 4122 UUID (version 1 to 5) as an id, and anything else as
 // text to search titles and messages for, which could open a different conversation.
 const SHOWABLE_ID_PATTERN = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$";
-// An agent handle as the controller accepts it: an optional @, then 1-20 letters, digits, _ or -.
-const HANDLE_PATTERN = "^@?[A-Za-z0-9][A-Za-z0-9_-]{0,19}$";
+const HANDLE_PATTERN = AGENT_HANDLE.source;
 // The controller rejects control characters in search text, newlines and tabs included.
 const CONTROL_CHARACTER = /[\u0000-\u001f\u007f-\u009f]/;
 // The controller's limits on a context note and its title, counted in UTF-8 bytes.
