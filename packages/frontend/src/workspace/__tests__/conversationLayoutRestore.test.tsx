@@ -58,6 +58,23 @@ describe("returning to a saved conversation", () => {
     localStorage.clear();
   });
 
+  it("keeps the file opener stable while typing but rejects it after rebinding the same local id", () => {
+    render();
+    const open = owner.update;
+    const edited = { ...chat, draft: "Now typing" };
+    render({ ...account, conversations: [edited] });
+    expect(owner.update).toBe(open);
+    act(() => open(scope, () => files));
+    expect(owner.read(scope)).toBe(files);
+
+    render({ ...account, conversations: [{ ...chat, controllerId: "replacement" }] });
+    expect(owner.update).not.toBe(open);
+    act(() => open(scope, () => views));
+    expect(owner.read(scope)).toBe(empty);
+    render();
+    expect(owner.read(scope)).toBe(files);
+  });
+
   it("recovers the open tabs, pane and automatic target under a new local chat id", () => {
     render();
     act(() => owner.update(scope, () => ({ ...chooseConversationArtifact(views, model.id), split: false, ratio: 0.63 })));
