@@ -282,6 +282,14 @@ starts a fresh browser turn on that page; the chat shows it as "Let Octo continu
 Shared page contents are still visible to project members; expansion and manual
 input do not make a Shared page private.
 
+When the page has specific highlighted controls, Studio briefly dims and
+desaturates the area around them. An **Octo paused** bubble points at the first
+control if there is room. The cue leaves clicks and focus with the page. It
+disappears on a click, a change in target position or after ten seconds. The
+outlines and Studio instructions remain useful without the cue, including in
+forced colors. A sign-in redirect or a verification challenge with no known
+target gets instructions in Studio without guessing where to point.
+
 ## Clearing data
 
 **Clear Personal Browser data** clears your Personal cookies and site storage on

@@ -8180,6 +8180,7 @@ async function clearHumanInputHighlights(page) {
     const records = Array.isArray(globalThis[key]) ? globalThis[key].slice(0, 8) : [];
     for (const record of records) {
       if (!(record?.element instanceof HTMLElement)) continue;
+      if (record.cue instanceof HTMLElement && record.cue.inert) record.cue.remove();
       if (record.element.style.outline === record.appliedOutline) record.element.style.outline = typeof record.outline === "string" ? record.outline : "";
       if (record.element.style.outlineOffset === "3px") record.element.style.outlineOffset = typeof record.offset === "string" ? record.offset : "";
     }
@@ -9604,6 +9605,9 @@ async function executeOnPage(browser, method, requestPath, body, page, tabs, doc
           record.appliedOutline = element.style.outline;
         });
       }
+      // This decoration is optional. The existing outlines remain the fallback.
+      assertStepOnTime();
+      await page.evaluate(globalThis.__instafyBrowserHumanInput.showHumanInputCue).catch(() => {});
       // A step that answered with the page as it is asks the person for nothing.
       assertStepOnTime();
     } catch (error) {

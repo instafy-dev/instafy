@@ -12,9 +12,12 @@ CommonJS they export their API. Evaluated where `module` is undefined, they
 publish it on `globalThis.__instafyBrowserRedaction`,
 `globalThis.__instafyBrowserActionPolicy`,
 `globalThis.__instafyBrowserPageCapture`,
-`globalThis.__instafyBrowserFormSubmission` and `globalThis.__instafyLinkOnly`;
+`globalThis.__instafyBrowserFormSubmission`, `globalThis.__instafyBrowserHumanInput` and `globalThis.__instafyLinkOnly`;
 load `redaction.js` first.
 
+- `humanInput.js` adds a short, click-through focus cue around controls already
+  verified for manual input. It uses their geometry only and leaves all
+  instructions, permission checks and buttons in Studio.
 - `redaction.js`: masks key-like values in page text, titles, addresses and
   control names, and decides when a page is a secret screen.
 - `actionPolicy.js`: `classifyStep(op, target, ctx)` returns

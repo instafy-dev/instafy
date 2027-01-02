@@ -407,6 +407,38 @@ test("manual guidance outlines fresh fields without reading or changing values a
   assert.equal(input.value, "private-user-entry");
 });
 
+test("the Personal Browser removes a manual cue on reflow or Resume without waiting for input", async () => {
+  const { JSDOM } = await import("jsdom");
+  const { window } = new JSDOM('<input type="email" placeholder="Work email">', {
+    url: "https://example.test/", pretendToBeVisual: true, runScripts: "outside-only",
+  });
+  const { document } = window;
+  const input = document.querySelector("input");
+  let left = 20;
+  input.getBoundingClientRect = () => new window.DOMRect(left, 100, 200, 44);
+  document.elementFromPoint = () => input;
+  window.matchMedia = () => ({ matches: false });
+  window.CSS = { supports: () => true };
+  const page = { executeJavaScriptInIsolatedWorld: async (_id, [{ code }]) => window.eval(code) };
+  const { interactive } = await bridge.snapshotPersonalBrowserPage(page);
+  const target = { index: 0, expectation: expectationFor(interactive[0].descriptor) };
+  const cue = () => document.querySelector('html > [aria-hidden=true]');
+  let check;
+  window.setTimeout = fn => { check = fn; };
+  await bridge.highlightPersonalBrowserHumanInput(page, [target]);
+  assert.ok(cue()?.inert);
+  left += 10;
+  check();
+  assert.equal(cue(), null);
+  assert.ok(input.style.outline);
+  await bridge.highlightPersonalBrowserHumanInput(page, [target]);
+  assert.ok(cue());
+  await bridge.clearPersonalBrowserHumanInput(page);
+  assert.equal(cue(), null);
+  assert.equal(input.style.outline, "");
+  window.close();
+});
+
 test("manual guidance rejects a field replaced since the observed snapshot", async () => {
   const harness = createPageHarness();
   const input = new harness.HTMLInputElement({ type: "password" });

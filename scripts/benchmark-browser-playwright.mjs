@@ -75,7 +75,7 @@ function controller() {
   const packages = path.resolve(import.meta.dirname, "../packages");
   const asset = name => read(path.join(packages, "runtime-agent/assets", name));
   const sites = asset("instafy/.agents/skills/instafy-web-research/references/link-only-sites.json");
-  const policy = ["redaction", "actionPolicy", "pageCapture", "formSubmission", "linkOnly"];
+  const policy = ["redaction", "actionPolicy", "pageCapture", "formSubmission", "humanInput", "linkOnly"];
   const code = Buffer.from([
     ...policy.map(name => `(function (module, require) {\n${read(path.join(packages, "browser-action-policy", name + ".js"))}\n})(undefined, undefined);`),
     `globalThis.__instafyLinkOnlySites = ${sites};`,
