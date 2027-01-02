@@ -20,11 +20,12 @@
 //   entry without a hostSuffix (an older CLI) is never accepted. A public tunnel (`instafy tunnel`, Host
 //   `<uuid>.<tunnel domain>`) or any other name gets 421;
 // - intents still need Origin == Host (same origin) and a JSON body (CORS preflight), as with a token;
-// - frame messages (Ask Octo, location, follow mode) are taken only from the Studio origin `instafy preview open`
-//   recorded for that preview (`studioOrigin`, from the controller): the capability host sends
-//   `frame-ancestors 'self' <studio origin>` and the bind client trusts no other parent. The label is a bearer that
-//   also leaks in Origin headers, so without this any page that framed the preview URL could act as its host. A
-//   preview without a recorded Studio origin is still shown, but its page takes no host messages at all.
+// - frame messages (Ask Octo, location, follow mode) are taken only from the Studio origins `instafy preview open`
+//   recorded for that preview (`studioOrigin` and `studioOrigins`, from the controller) and the site's own
+//   `parentOrigins`: the capability host names them in `frame-ancestors` and the bind client trusts no other parent.
+//   The label is a bearer that also leaks in Origin headers, so without this any page that framed the preview URL
+//   could act as its host. A Studio at an origin that is not recorded gets an empty frame. A preview without any
+//   recorded Studio origin is still shown, but its page takes no host messages at all.
 //
 // The card. A page someone asked for ends with its card: run in the site's folder, `instafy preview open --start`
 // serves the site with `serve --preview`, keeps it serving after the turn and posts the card. So in a space `init`
@@ -121,8 +122,11 @@ export function previewTunnelReader(file = defaultPreviewStateFile()) {
       if (!previews.has(id)) previews.set(id, new Map());
       const suffixes = previews.get(id);
       if (!suffixes.has(suffix)) suffixes.set(suffix, new Set());
-      const studio = normalizeOrigin(entry.studioOrigin);
-      if (studio) suffixes.get(suffix).add(studio);
+      // `studioOrigins` holds every origin Studio is opened at; an older controller or CLI recorded only the main one.
+      for (const raw of [entry.studioOrigin, ...(Array.isArray(entry.studioOrigins) ? entry.studioOrigins : [])]) {
+        const studio = normalizeOrigin(raw);
+        if (studio) suffixes.get(suffix).add(studio);
+      }
     }
     return previews;
   };

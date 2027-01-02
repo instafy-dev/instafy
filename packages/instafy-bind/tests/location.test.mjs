@@ -139,6 +139,13 @@ test("a layout from an origin other than the one the browser names as the parent
   assert.equal(plain(hidden.bind.hostLayout).caps.location, "host");
 });
 
+test("a Studio at any of the listed origins hosts the page, not only at the first", async () => {
+  const page = load({ parentOrigins: ["https://studio.example", "https://desktop.example"], ancestor: "https://desktop.example" });
+  await tick(5);
+  page.layout(undefined, { origin: "https://desktop.example" });
+  assert.equal(plain(page.bind.hostLayout).caps.location, "host");
+});
+
 test("when bound.json lists parentOrigins, only those may host the page", async () => {
   const page = load({ parentOrigins: ["https://instafy.dev"] });
   await tick(5);

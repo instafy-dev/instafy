@@ -488,6 +488,13 @@ async fn a_preview_stopped_by_the_idle_sweep_wakes_on_the_next_lease_without_a_m
             // claim alone, even with no previous CLI state.
             assert_eq!(restart["viewerHostSuffix"], "preview.localhost:8083");
             assert_eq!(restart["studioOrigin"], json!(f.state.config.public_app_url));
+            assert_eq!(
+                restart["studioOrigins"],
+                json!([
+                    f.state.config.public_app_url,
+                    "https://desktop.example.test"
+                ])
+            );
             let wake_id = restart["wakeId"].as_str().context("wakeId")?.to_string();
             // Claimed once: a second poll gets nothing.
             let (_, again) = f.claim(&agent).await?;

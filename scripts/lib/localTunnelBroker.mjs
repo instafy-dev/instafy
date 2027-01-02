@@ -64,7 +64,7 @@ export function localPreviewsEnabled(env = process.env) {
 
 /**
  * Whether `host` is a loopback host by the controller's rule
- * (`is_loopback_host` in runtime-controller previews/sessions.rs): `localhost`,
+ * (`is_loopback_host` in runtime-controller config.rs): `localhost`,
  * a name under `.localhost`, or a loopback IP. Only such a host may have a plain
  * `http` PREVIEW_BASE_URL; the controller refuses to start with any other.
  */

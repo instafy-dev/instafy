@@ -314,6 +314,7 @@ pub(crate) fn build_app_config(private_key: &str, public_key: &str, key_id: &str
         git_event_hook_secret: None,
         _controller_external_url: None,
         public_app_url: "https://instafy.dev".to_string(),
+        public_app_url_aliases: Vec::new(),
         previews: Default::default(),
         workspace_root: None,
         strict_mode: false,

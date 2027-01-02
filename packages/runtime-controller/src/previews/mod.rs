@@ -319,11 +319,14 @@ struct CreatePreviewResponse {
     /// header can allow it. Not a capability: it names the shared preview
     /// domain, never a label.
     viewer_host_suffix: String,
-    /// The origin Studio frames previews from (`PUBLIC_APP_URL`), so a
-    /// preview site that talks to its frame (a bound site's Ask Octo,
-    /// location and follow mode) accepts messages from that origin only and
-    /// can name it in `frame-ancestors`. Public: it is Studio's own address.
+    /// The main origin Studio is opened at (`PUBLIC_APP_URL`). Older CLIs read
+    /// only this one. Public: it is Studio's own address.
     studio_origin: String,
+    /// Every origin Studio is opened at: `studio_origin`, then
+    /// `PUBLIC_APP_URL_ALIASES`. A preview site that talks to its frame (a
+    /// bound site's Ask Octo, location and follow mode) names them in
+    /// `frame-ancestors` and takes messages from them.
+    studio_origins: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1175,6 +1178,7 @@ async fn post_preview(
             restartable,
             viewer_host_suffix: origin.host_suffix(),
             studio_origin: state.config.public_app_url.clone(),
+            studio_origins: state.config.studio_origins(),
         }),
     ))
 }
