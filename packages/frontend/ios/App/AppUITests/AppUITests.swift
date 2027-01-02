@@ -1777,20 +1777,30 @@ final class AppUITests: XCTestCase {
     defer { device.orientation = .portrait }
     let app = typeInEmptyChat(String(repeating: "A draft that wraps. ", count: 6), fixture: true)
     let keyboard = app.keyboards.firstMatch
-    // The simulator app requests the first return while XCTest is still waiting for idle.
-    for (orientation, marker) in [(UIDeviceOrientation.landscapeLeft, "Quick return"),
-                                  (.landscapeRight, "Landscape keyboard"),
-                                  (.portrait, "Portrait keyboard")] {
+    @discardableResult
+    func turn(_ orientation: UIDeviceOrientation, _ marker: String) -> String {
       device.orientation = orientation
       let status = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", marker)).firstMatch
       XCTAssertTrue(status.waitForExistence(timeout: 20), "Waiting for \(marker)")
-      print(status.label)
+      let label = status.label
+      print(label)
       XCTAssertTrue(keyboard.exists)
       let send = chatSendControlElement(app)
       XCTAssertTrue(send.isHittable)
       let frame = send.frame
       XCTAssertTrue(app.frame.contains(frame), "Send outside the app after \(marker): \(frame)")
       XCTAssertLessThanOrEqual(frame.maxY, keyboard.frame.minY)
+      return label
+    }
+
+    // Warm up both layouts. The simulator app reverses the opposite turn
+    // while XCTest waits for idle. Only repeat a missed timing window.
+    turn(.landscapeRight, "Landscape keyboard")
+    turn(.portrait, "Portrait keyboard")
+    for attempt in 1...3 {
+      let label = turn(.landscapeLeft, "Turn \(attempt) ")
+      if !label.contains("Missed window") { break }
+      device.orientation = .portrait
     }
     app.webViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
     XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))

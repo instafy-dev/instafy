@@ -24,8 +24,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     // inside Capacitor's 200 ms delay between keyboard display and web view resize.
     @objc private func returnToPortrait() {
         guard #available(iOS 16, *), let scene = window?.windowScene,
-              scene.coordinateSpace.bounds.width > scene.coordinateSpace.bounds.height else { return }
-        NotificationCenter.default.removeObserver(self, name: UIResponder.keyboardDidShowNotification, object: nil)
+              scene.effectiveGeometry.interfaceOrientation == .landscapeRight else { return }
         DispatchQueue.main.async {
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
         }

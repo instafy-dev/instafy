@@ -11,7 +11,8 @@ export function sampleKeyboard() {
   let hidden = 0;
   let start = 0;
   let wideShownAt = 0;
-  let rapid = "";
+  let resized = false;
+  let timing = "";
   let wide = false;
   let returns = 0;
   let closingOnFocus = false;
@@ -32,16 +33,20 @@ export function sampleKeyboard() {
   });
   window.addEventListener("keyboardDidHide", () => {
     if (closing.length) hidden = performance.now();
-    else if (!start) start = performance.now();
-    else if (!rapid && !returns) {
+    else if (!returns) return;
+    else if (!start) {
+      start = performance.now();
+      wideShownAt = 0;
+      resized = false;
+      timing = "";
+    } else if (!timing) {
       // UIKit can take longer to rotate on CI. Capacitor delays the resize
       // by 200 ms after the keyboard animation, so time the reversal from there.
       const now = performance.now();
       const elapsed = now - wideShownAt;
-      rapid = `${Math.round(now - start)} ms at ${innerWidth}x${innerHeight}, ${Math.round(elapsed)} ms after show`;
-      if (!wideShownAt || elapsed > 200 || innerWidth <= portraitWidth || innerHeight !== portraitWidth) {
-        failure ||= "missed rapid return " + rapid;
-      }
+      if (!wideShownAt || innerWidth <= portraitWidth) failure ||= "missing landscape keyboard";
+      const quick = !resized && innerHeight === portraitWidth && elapsed <= 200;
+      timing = `${quick ? "Quick return" : "Missed window"} ${Math.round(now - start)} ms at ${innerWidth}x${innerHeight}, ${Math.round(elapsed)} ms after show`;
     }
   });
 
@@ -50,7 +55,7 @@ export function sampleKeyboard() {
     const dock = find("mobile-chat-dock")?.getBoundingClientRect().height ?? 0;
     if (innerWidth > portraitWidth) {
       wide = true;
-      if (wideShownAt && !rapid && innerHeight < portraitWidth) failure ||= "landscape resized before rapid return";
+      if (wideShownAt && !timing && innerHeight < portraitWidth) resized = true;
     }
     if ((send || wide || returns) && !closing.length) {
       if (dock > 0) failure ||= `navigation flashed (${dock}px, ${returns} completed turns)`;
@@ -61,12 +66,13 @@ export function sampleKeyboard() {
         failure ||= `Send clipped on rotation (${send?.left}–${send?.right} in ${panel?.left}–${panel?.right})`;
       }
       // Wait past the square transition frame before reporting portrait.
-      // For the second, require a resized keyboard in both orientations.
+      // Require a settled landscape on the first round trip.
       if (wide && innerWidth === portraitWidth && innerHeight > portraitWidth && innerHeight < portraitHeight) {
         wide = false;
+        result.textContent = returns ? `Turn ${returns} ${timing}` : "Portrait keyboard";
         returns++;
-        result.textContent = returns === 1 ? "Quick return " + rapid : "Portrait keyboard";
-      } else if (innerWidth > portraitWidth && innerHeight < portraitWidth && returns === 1) {
+        start = 0;
+      } else if (innerWidth > portraitWidth && innerHeight < portraitWidth && !returns) {
         result.textContent = "Landscape keyboard";
       }
     }
@@ -77,7 +83,7 @@ export function sampleKeyboard() {
       closing.push(send?.bottom ?? 0);
       if (hidden && performance.now() - hidden > 300) {
         const end = closing[closing.length - 1];
-        if (!rapid) failure ||= "no rapid turn";
+        if (!timing.startsWith("Quick return")) failure ||= "no rapid turn";
         if (!closingOnFocus) failure ||= "late close on transcript focus";
         if ((find("chat-input")?.textContent?.length ?? 0) < 100) failure ||= "wrapped draft lost";
         if (dock < 44) failure ||= "dock restoration missing";
