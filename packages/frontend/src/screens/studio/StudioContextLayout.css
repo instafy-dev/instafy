@@ -73,6 +73,8 @@
       /* The home inset and dock can return a few frames late. Finish
          both before the viewport stops to avoid pulling the draft back up. */
       & [data-testid="chat-panel-root"] {
+        /* The inset can return before the web view starts growing. */
+        min-height: calc(100% - max(0px, 100dvh - var(--studio-dismiss-start, 0px)));
         transition: none;
         animation: studio-restore-inset var(--keyboard-timing);
         animation-duration: 150ms;
