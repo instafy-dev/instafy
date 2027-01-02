@@ -25,9 +25,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     @objc private func returnToPortrait() {
         guard #available(iOS 16, *), let scene = window?.windowScene,
               scene.effectiveGeometry.interfaceOrientation == .landscapeRight else { return }
-        DispatchQueue.main.async {
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
-        }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
     }
     #endif
 

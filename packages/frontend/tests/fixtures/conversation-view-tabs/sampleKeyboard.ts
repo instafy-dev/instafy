@@ -45,7 +45,11 @@ export function sampleKeyboard() {
       // by 200 ms after the keyboard animation, so time the reversal from there.
       const now = performance.now();
       const elapsed = now - wideShownAt;
-      if (!wideShownAt || innerWidth <= portraitWidth) failure ||= "missing landscape keyboard";
+      if (!wideShownAt || innerWidth <= portraitWidth) {
+        timing = "Missing landscape keyboard";
+        failure ||= timing;
+        return;
+      }
       const quick = !resized && innerHeight === portraitWidth && elapsed <= 200;
       timing = `${quick ? "Quick return" : "Missed window"} ${Math.round(now - start)} ms at ${innerWidth}x${innerHeight}, ${Math.round(elapsed)} ms after show`;
     }

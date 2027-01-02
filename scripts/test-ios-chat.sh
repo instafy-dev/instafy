@@ -45,9 +45,13 @@ xcrun simctl shutdown "$simulator"
 xcodebuild build-for-testing -project ios/App/App.xcodeproj -scheme App -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath "$work/derived" -skipPackageUpdates ARCHS="$(uname -m)" COMPILER_INDEX_STORE_ENABLE=NO
 
+# The frame probe runs in WebKit. Avoid encoding a full-screen
+# movie on the hosted Mac while measuring a 200 ms transition.
+plan=("$work/derived/Build/Products/"*.xctestrun)
+plutil -replace AppUITests.PreferredScreenCaptureFormat -string screenshots "${plan[@]}"
 xcrun simctl bootstatus "$simulator" -b
 TEST_RUNNER_INSTAFY_IOS_CHAT_FIXTURE=1 xcodebuild test-without-building \
-  -xctestrun "$work/derived/Build/Products/"*.xctestrun -destination "id=$simulator" \
+  -xctestrun "${plan[@]}" -destination "id=$simulator" \
   -resultBundlePath "$work/chat.xcresult" -parallel-testing-enabled NO \
   -only-testing:AppUITests/InstafyKeyboardRotationTests \
   -only-testing:AppUITests/AppUITests/testLongChatKeyboard
