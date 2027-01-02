@@ -12,7 +12,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         #if DEBUG && targetEnvironment(simulator)
         if ProcessInfo.processInfo.environment["INSTAFY_IOS_CHAT_FIXTURE"] == "1" {
             NotificationCenter.default.addObserver(self, selector: #selector(returnToPortrait),
-                                                   name: UIResponder.keyboardWillShowNotification, object: nil)
+                                                   name: UIResponder.keyboardWillHideNotification, object: nil)
         }
         #endif
         // A link that started the app reaches the page once its view appears.
@@ -20,8 +20,9 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     #if DEBUG && targetEnvironment(simulator)
-    // XCTest waits for the app to idle after setting device.orientation. Return
-    // inside Capacitor's 200 ms delay between keyboard display and web view resize.
+    // Queue the return as the portrait keyboard leaves. Waiting for the
+    // landscape keyboard to appear costs the entire forward animation and
+    // can miss Capacitor's 200 ms resize window on a busy simulator.
     @objc private func returnToPortrait() {
         guard #available(iOS 16, *), let scene = window?.windowScene,
               scene.effectiveGeometry.interfaceOrientation == .landscapeRight else { return }
