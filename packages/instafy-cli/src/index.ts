@@ -18,6 +18,7 @@ import { projectInit, projectProfile, refreshProjectDefaults } from "./project.j
 import { secretsGet, secretsList, secretsPut, secretsRevoke } from "./secrets.js";
 import {
   automationsCreate,
+  automationsDefer,
   automationsDelete,
   automationsList,
   automationsRun,
@@ -1262,6 +1263,22 @@ const readSupportReproductionCommand = supportEventCommand("read-support-reprodu
 
 automationsCommand.addCommand(readSupportReproductionCommand);
 
+automationsCommand.addCommand(new Command("defer")
+  .description("Request skipped checks for this job, effective only after a successful quiet run")
+  .requiredOption("--skip <n>", "Scheduled checks to skip (1–7, within the owner's limit)")
+  .option("--json", "Output the request receipt as JSON")
+  .allowExcessArguments(false)
+  .configureOutput({ writeErr: () => console.error("Invalid defer arguments. See --help.") })
+  .action(async (opts) => {
+    try {
+      const receipt = await automationsDefer(opts.skip);
+      console.log(opts.json ? JSON.stringify(receipt) : `Requested next check at ${receipt.nextRunAt} if this run finishes quietly.`);
+    } catch {
+      console.error("Could not confirm the request to skip checks for this job.");
+      process.exitCode = 1;
+    }
+  }));
+
 const automationsListCommand = automationsCommand
   .command("list")
   .description("List automations for this space");
@@ -1275,10 +1292,12 @@ addServerUrlOptions(automationsListCommand);
 addAccessTokenOptions(automationsListCommand, "Instafy access token");
 
 automationsListCommand
+  .option("--include-prompts", "Include saved prompt text in JSON output")
   .option("--json", "Output JSON")
   .action(async (opts) => {
     try {
       await automationsList({
+        includePrompts: opts.includePrompts,
         project: resolveSpaceIdOption(opts),
         controllerUrl: opts.serverUrl,
         accessToken: opts.accessToken,
@@ -1295,6 +1314,7 @@ const automationsCreateCommand = automationsCommand
   .description("Create an automation")
   .requiredOption("--name <name>", "Automation name")
   .option("--mode <mode>", "prompt|space_review (default: prompt; immutable after creation)")
+  .option("--agent <handle>", "Agent for this private prompt (for example @octo)")
   .option("--prompt <text>", "Prompt to run on schedule (required for prompt mode)")
   .option("--schedule-kind <kind>", "weekly|hourly|once (default: weekly)")
   .option("--run-at <datetime>", "Run time for once schedule (RFC3339 or YYYY-MM-DDTHH:MM[:SS])")
@@ -1304,6 +1324,7 @@ const automationsCreateCommand = automationsCommand
   .option("--timezone <tz>", "IANA timezone (e.g. America/New_York)")
   .option("--runtime-mode <mode>", "auto|hosted|existing (default: auto)")
   .option("--runtime-provider <id>", "Runtime provider id (optional)")
+  .option("--max-skipped-runs <n>", "Allow a private quiet prompt to skip up to 0–7 scheduled checks (0 disables)")
   .option(
     "--silent-when-nothing-to-report",
     "Do not post a completion result or send a result notification when a successful run has no findings",
@@ -1337,6 +1358,7 @@ automationsCreateCommand
       await automationsCreate({
         name: opts.name,
         mode: opts.mode,
+        agent: opts.agent,
         prompt: opts.prompt,
         scheduleKind: opts.scheduleKind,
         runAt: opts.runAt,
@@ -1347,6 +1369,7 @@ automationsCreateCommand
         runtimeMode: opts.runtimeMode,
         runtimeProvider: opts.runtimeProvider,
         silentWhenNothingToReport: opts.silentWhenNothingToReport,
+        maxSkippedRuns: opts.maxSkippedRuns,
         resultVisibility: resolveResultVisibilityFlag(opts),
         paused: Boolean(opts.paused),
         project: resolveSpaceIdOption(opts),
@@ -1377,6 +1400,7 @@ const automationsUpdateCommand = automationsCommand
   .option("--timezone <tz>", "IANA timezone (e.g. America/New_York)")
   .option("--runtime-mode <mode>", "auto|hosted|existing")
   .option("--runtime-provider <id>", "Runtime provider id")
+  .option("--max-skipped-runs <n>", "Allow a private quiet prompt to skip up to 0–7 scheduled checks (0 disables)")
   .option(
     "--silent-when-nothing-to-report",
     "Do not post a completion result or send a result notification when a successful run has no findings",
@@ -1419,6 +1443,7 @@ automationsUpdateCommand
         runtimeMode: opts.runtimeMode,
         runtimeProvider: opts.runtimeProvider,
         silentWhenNothingToReport: opts.silentWhenNothingToReport,
+        maxSkippedRuns: opts.maxSkippedRuns,
         resultVisibility: resolveResultVisibilityFlag(opts),
         controllerUrl: opts.serverUrl,
         accessToken: opts.accessToken,

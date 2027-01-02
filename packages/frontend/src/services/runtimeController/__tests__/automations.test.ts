@@ -359,6 +359,27 @@ describe("automation controller client", () => {
     ]);
   });
 
+  it("preserves the skip limit, including explicit reset and absent legacy fields", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json(automationPayload({ maxSkippedRuns: 7 })))
+      .mockResolvedValueOnce(Response.json(automationPayload({ maxSkippedRuns: 0 })))
+      .mockResolvedValueOnce(okAutomationResponse());
+    vi.stubGlobal("fetch", fetchMock);
+    const metadata = { agentSelection: { active: ["reviewer"] } };
+    const created = await createProjectAutomationInController({
+      projectId: PROJECT_ID, name: "Check changes", promptText: "Review changes", scheduleKind: "weekly",
+      silentWhenNothingToReport: true, maxSkippedRuns: 7, metadata,
+    });
+    expect(created?.maxSkippedRuns).toBe(7);
+    expect(requestBody(fetchMock, 0)).toMatchObject({ metadata, maxSkippedRuns: 7 });
+    const updated = await updateAutomationInController({ automationId: AUTOMATION_ID, maxSkippedRuns: 0 });
+    expect(updated?.maxSkippedRuns).toBe(0);
+    expect(requestBody(fetchMock, 1)).toEqual({ maxSkippedRuns: 0 });
+    const legacy = await updateAutomationInController({ automationId: AUTOMATION_ID, name: "New name" });
+    expect(legacy?.maxSkippedRuns).toBeUndefined();
+    expect(requestBody(fetchMock, 2)).toEqual({ name: "New name" });
+  });
+
   it("serializes explicit true and false silence flags when creating", async () => {
     const fetchMock = vi.fn().mockImplementation(async () => okAutomationResponse());
     vi.stubGlobal("fetch", fetchMock);

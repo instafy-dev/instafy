@@ -20078,7 +20078,7 @@ async fn post_agent_endpoint(
 /// The notification outbox's rows about `conversation_id`, one per event and
 /// recipient: (producer key, event name, recipient). Producers write them in
 /// the transaction of the message or run they announce.
-async fn conversation_notification_rows(
+pub(crate) async fn conversation_notification_rows(
     pool: &PgPool,
     conversation_id: &Uuid,
 ) -> anyhow::Result<std::collections::BTreeSet<(String, String, Uuid)>> {

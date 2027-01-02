@@ -2528,7 +2528,10 @@ fn mint_job_controller_token(
         vec![crate::automations::subscription::SCOPE.to_string()]
     } else {
         let mut scopes = job_controller_token_scopes(job);
-        if crate::space_connections::is_review(&job.payload) && job.lease_attempts > 1 {
+        if (crate::space_connections::is_review(&job.payload)
+            || crate::automations::deferral::adaptive(&job.payload))
+            && job.lease_attempts > 1
+        {
             scopes.push(crate::active_job_auth::review_lease_scope(
                 job.id,
                 job.lease_attempts,
@@ -4446,6 +4449,13 @@ pub(crate) async fn agent_complete(
     let quiet_end = if !swallowed {
         None
     } else if crate::group_participation::job_payload_marks_quiet_automation(&job_payload) {
+        crate::automations::deferral::apply(
+            &transaction,
+            job_uuid,
+            row.get("lease_attempts"),
+            &job_payload,
+        )
+        .await?;
         Some(crate::group_participation::NOTHING_TO_REPORT)
     } else if nobody_asked
         && (crate::system_turns::is_retry(&job_payload)
@@ -7589,13 +7599,20 @@ fn build_agent_evaluation_preamble(metadata: &JsonValue, lane: bool) -> String {
         .and_then(|participation| participation.get("reason"))
         .and_then(JsonValue::as_str);
     if reason == Some(crate::group_participation::AUTOMATION_NOTHING_TO_REPORT_REASON) {
-        return concat!(
+        let mut instruction = concat!(
             "[Scheduled automation run — carry out the requested task normally. ",
             "If and only if the task succeeds and there is nothing worth reporting, ",
             "reply with exactly NO_RESPONSE and nothing else. Never use NO_RESPONSE ",
             "for an error or an incomplete check.]"
         )
         .to_string();
+        if !lane {
+            if let Some(timing) = crate::automations::deferral::instructions(metadata) {
+                instruction.push(' ');
+                instruction.push_str(&timing);
+            }
+        }
+        return instruction;
     }
     build_ambient_evaluation_preamble(metadata, lane)
 }

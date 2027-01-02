@@ -13006,6 +13006,13 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
 
         let mut runtime_section = String::from("\nRuntime context:\n");
         let _ = writeln!(runtime_section, "- Project ID: {project_id}");
+        if let Some(handle) = extract_agent_metadata(job)
+            .and_then(|agent| agent.get("handle"))
+            .and_then(JsonValue::as_str)
+            .and_then(normalize_codex_agent_handle)
+        {
+            let _ = writeln!(runtime_section, "- Current agent: @{handle}");
+        }
         let _ = writeln!(runtime_section, "- Conversation ID: {conversation_id}");
         let _ = writeln!(runtime_section, "- Run ID: {run_id}");
         append_prompt_section(
@@ -14120,6 +14127,21 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
             "latestUserRequest",
             &latest_request_section,
         );
+
+        // A successful check with no match is still an observation. Explain how to
+        // return it without turning the ordinary evidence summary into a notification.
+        if choice_question::is_scheduled_run(job)
+            && controller_lets_the_turn_decline(job)
+            && job.payload["metadata"]["groupParticipation"]["reason"].as_str()
+                == Some("automation_nothing_to_report")
+        {
+            append_prompt_section(
+                &mut prompt,
+                &mut prompt_section_metrics,
+                "quietAutomation",
+                "\nEvery visible answer sends a notification. Report findings that meet the requested condition, errors, incomplete checks and changes you made. If the check succeeded with nothing to report, return exactly NO_RESPONSE (in `summary` for JSON, with empty files and actions). This replaces the usual evidence summary. An all-clear or confirmation that nothing matched would notify the person.\n",
+            );
+        }
 
         if let Some(observation) = routing_pre_observation {
             append_prompt_section(
@@ -21772,7 +21794,7 @@ fn agent_routing_preflight_prompt(
         Set `requiresContextLookup = true` only when required prior conversation/context evidence is absent from the latest request and supplied current-conversation evidence and must be retrieved. Referring to prior work or supplying links alone neither requires nor satisfies retrieval; use the actual supplied evidence. This flag independently requires a read-only Instafy context/conversation lookup, regardless of `requiresCommandExecution`.\n\
         Instafy spaces and their chats are native context. For a fresh check of activity or pending work across spaces, even after an earlier answer, choose `cross_chat_lookup` with `requiresContextLookup = true`. The parent can read connected chats here with `instafy conversation list --connected --json` without a browser. Use `direct` for questions answered by the earlier report itself. A separate website task still follows the browser rules.\n\
         Set `requiresCommandExecution = true` when a correct final answer needs a separate fresh observation of current filesystem, Git, process, repo, runtime, server, or tool state. Prior-conversation retrieval belongs only in `requiresContextLookup`; the fact that its transport uses a CLI does not set this flag. Leave it false when supplied current evidence is enough. Both flags may be true when both kinds of evidence are needed.\n\
-        Set `workspaceFileChangeRequirement` from the success condition, independently of write permission: `required` when success necessarily requires creating, editing, moving, deleting, committing, or syncing workspace files (a map, page or site the person asks for is files); `conditional` when inspection or validation decides whether changes are warranted, and a justified unchanged result can satisfy the request; `none` when no workspace mutation is requested. Conditional work still permits warranted edits under the existing write scope. Do not turn permission to improve or repair into a requirement to produce a patch. Preserve the requested observations and tests even when no change is warranted.\n\
+        Set `workspaceFileChangeRequirement` from the success condition, independently of write permission: `required` when success necessarily requires creating, editing, moving, deleting, committing, or syncing workspace files (a map, page or site the person asks for is files); `conditional` when the person requests file changes only if warranted after inspection; `none` when no workspace mutation is requested. Reading a file to answer, offer help or schedule a check is `none`. An unrequested improvement is not a conditional edit. Do not turn permission to improve or repair into a requirement to produce a patch. Preserve the requested observations and tests even when no change is warranted.\n\
         {browser_change_line}\
         Set `deeperResearch = true` only when the latest request's own words ask to research in depth or to search further or more thoroughly; asking for a comparison, for reviews or for a page does not by itself. Otherwise false. It lets the turn run more web searches, and each one costs the person credits.\n\
         Always include `observationCommands`; use an empty array when no current-state observation is needed. When `requiresCommandExecution` is true, propose up to 3 concrete safe commands for that observation. These are proposals, not permission grants: the host executes only its existing allowlist, and the main agent must obtain any remaining observation under its normal tool permissions. Do not place conversation/context retrieval commands here. Do not set `requiresCommandExecution = true` merely because the main task includes workspace writes, patches, commits, pushes, or syncs. Do not put file-writing, patching, commit, push, or sync commands in `observationCommands`; classify `workspaceFileChangeRequirement` instead and let the main run make the requested changes under its existing permissions. Explicit non-file Instafy CLI actions such as `instafy automations create` or `instafy automations update` are allowed only when the user asked for that exact action. Propose independent read-only commands, not shell pipelines or command lists whose final status can hide a failed read. If no supported proposal fits, leave `observationCommands` empty and keep the observation requirement for the main agent.\n\
@@ -34300,6 +34322,10 @@ pub(crate) mod tests {
                      deleting, committing, or syncing workspace files (a map, page or site the \
                      person asks for is files);"
                 ),
+                "{line}"
+            );
+            assert!(
+                line.contains("Reading a file to answer, offer help or schedule a check is `none`"),
                 "{line}"
             );
             assert!(

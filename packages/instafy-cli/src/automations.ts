@@ -12,11 +12,14 @@ import {
   resolveRuntimeBoundControllerUrl,
   resolveRuntimeControllerCredential,
 } from "./runtime-controller-binding.js";
+import { normalizeAgentHandle } from "./agent-handle.js";
+import { isRfc3339 } from "./time.js";
 import { resolveSpaceId } from "./space-id.js";
 
 type AutomationRecord = {
   id: string;
   name: string;
+  promptText?: string;
   mode: "prompt" | "space_review";
   scheduleKind: string;
   runAt: string | null;
@@ -28,6 +31,8 @@ type AutomationRecord = {
   runtimeMode: string;
   runtimeProvider: string | null;
   silentWhenNothingToReport: boolean;
+  maxSkippedRuns: number;
+  agent?: string;
   resultVisibility: "private" | "team";
   status: string;
   nextRunAt: string | null;
@@ -48,6 +53,7 @@ type AutomationsCommonOptions = {
 export type AutomationsCreateOptions = AutomationsCommonOptions & {
   name: string;
   mode?: "prompt" | "space_review";
+  agent?: string;
   prompt?: string;
   scheduleKind?: "weekly" | "hourly" | "once";
   runAt?: string;
@@ -58,6 +64,7 @@ export type AutomationsCreateOptions = AutomationsCommonOptions & {
   runtimeMode?: "auto" | "hosted" | "existing";
   runtimeProvider?: string;
   silentWhenNothingToReport?: boolean;
+  maxSkippedRuns?: string;
   resultVisibility?: ResultVisibility;
   paused?: boolean;
 };
@@ -76,6 +83,7 @@ export type AutomationsUpdateOptions = AutomationsCommonOptions & {
   runtimeMode?: "auto" | "hosted" | "existing";
   runtimeProvider?: string;
   silentWhenNothingToReport?: boolean;
+  maxSkippedRuns?: string;
   resultVisibility?: ResultVisibility;
 };
 
@@ -217,6 +225,33 @@ async function controllerJsonRequest(
   return text ? JSON.parse(text) : null;
 }
 
+function selectedAgent(record: Record<string, unknown>): string | undefined {
+  const metadata = record.metadata as { agentSelection?: { active?: unknown; mentions?: unknown } } | undefined;
+  const { active, mentions } = metadata?.agentSelection ?? {};
+  const handles = Array.isArray(mentions) && mentions.length ? mentions : active;
+  if (Array.isArray(handles) && handles.length === 1) return normalizeAgentHandle(handles[0]);
+}
+
+function applySkipLimit(body: Record<string, unknown>, raw?: string) {
+  if (raw === undefined) return;
+  if (!/^[0-7]$/.test(raw)) throw new Error("--max-skipped-runs must be an integer from 0 to 7.");
+  // A partial update may leave these fields unchanged. The controller checks the merged record.
+  if (raw !== "0" && (body.mode === "space_review" || body.resultVisibility === "team" ||
+      body.silentWhenNothingToReport === false ||
+      (body.scheduleKind !== undefined && body.scheduleKind !== "weekly" && body.scheduleKind !== "hourly"))) {
+    throw new Error("--max-skipped-runs requires a private hourly or weekly prompt with --silent-when-nothing-to-report.");
+  }
+  body.maxSkippedRuns = Number(raw);
+}
+
+function checkSavedOptions(payload: unknown, body: Record<string, unknown>, agent?: string) {
+  const record = payload as Record<string, unknown> | null;
+  if ((body.maxSkippedRuns !== undefined && record?.maxSkippedRuns !== body.maxSkippedRuns) ||
+      (agent && (!record || selectedAgent(record) !== agent))) {
+    throw new Error("The controller did not confirm the requested settings. The automation may have been saved. Check `instafy automations list` before retrying.");
+  }
+}
+
 function normalizeAutomationRecord(input: unknown): AutomationRecord | null {
   if (!input || typeof input !== "object") return null;
   const record = input as Record<string, unknown>;
@@ -245,6 +280,8 @@ function normalizeAutomationRecord(input: unknown): AutomationRecord | null {
     runtimeMode: typeof record.runtimeMode === "string" ? record.runtimeMode : "auto",
     runtimeProvider: toMaybeString(record.runtimeProvider),
     silentWhenNothingToReport: record.silentWhenNothingToReport === true,
+    maxSkippedRuns: toMaybeNumber(record.maxSkippedRuns) ?? 0,
+    agent: selectedAgent(record),
     resultVisibility: record.resultVisibility === "team" ? "team" : "private",
     status: typeof record.status === "string" ? record.status : "active",
     nextRunAt: toMaybeString(record.nextRunAt),
@@ -253,12 +290,17 @@ function normalizeAutomationRecord(input: unknown): AutomationRecord | null {
   };
 }
 
-function listToRecords(payload: unknown): AutomationRecord[] {
+function listToRecords(payload: unknown, includePrompts = false): AutomationRecord[] {
   if (!Array.isArray(payload)) return [];
   const out: AutomationRecord[] = [];
   for (const item of payload) {
     const normalized = normalizeAutomationRecord(item);
-    if (normalized) out.push(normalized);
+    if (!normalized) continue;
+    if (includePrompts && normalized.mode === "prompt" && normalized.scheduleKind !== "event" &&
+        typeof item.promptText === "string") {
+      normalized.promptText = item.promptText;
+    }
+    out.push(normalized);
   }
   return out;
 }
@@ -321,7 +363,32 @@ function normalizeDays(raw: string | undefined | null): string[] {
   return out;
 }
 
-export async function automationsList(options: AutomationsCommonOptions) {
+// A running job may request a delay only for itself. No saved login, machine
+// credential, caller-selected origin or automation ID can authorize this.
+export async function automationsDefer(raw: string) {
+  if (!/^[1-7]$/.test(raw)) throw new Error("--skip must be an integer from 1 to 7.");
+  const skip = Number(raw);
+  const credential = resolveRuntimeControllerCredential();
+  if (credential?.kind !== "job") throw new Error("Deferring requires an active automation job.");
+  const receipt = await controllerJsonRequest({
+    controllerUrl: credential.controllerUrl,
+    accessToken: credential.token,
+    tokenSource: "env",
+    profile: null,
+    cwd: process.cwd(),
+  }, "instafy automations defer", {
+    method: "POST",
+    path: "/automations/current/defer",
+    body: { skip },
+  }) as { skip?: unknown; nextRunAt?: unknown } | null;
+  if (receipt?.skip !== skip || typeof receipt.nextRunAt !== "string" || !isRfc3339(receipt.nextRunAt)) {
+    throw new Error("The controller did not confirm the request.");
+  }
+  return { skip, nextRunAt: receipt.nextRunAt };
+}
+
+export async function automationsList(options: AutomationsCommonOptions & { includePrompts?: boolean }) {
+  if (options.includePrompts && !options.json) throw new Error("--include-prompts requires --json.");
   const auth = resolveControllerAuth(options, "instafy login");
   const projectId = resolveProjectId(options.project, auth.cwd);
 
@@ -330,7 +397,7 @@ export async function automationsList(options: AutomationsCommonOptions) {
     path: `/projects/${encodeURIComponent(projectId)}/automations`,
   });
 
-  const records = listToRecords(payload);
+  const records = listToRecords(payload, options.includePrompts);
 
   if (options.json) {
     console.log(JSON.stringify(records, null, 2));
@@ -360,13 +427,15 @@ export async function automationsList(options: AutomationsCommonOptions) {
     const next = record.nextRunAt ? kleur.cyan(record.nextRunAt) : kleur.gray("n/a");
     const mode = record.mode === "space_review" ? " · space review" : "";
     const delivery = record.silentWhenNothingToReport ? " · findings only" : "";
+    const agent = record.agent ? ` · @${record.agent}` : "";
+    const skips = record.maxSkippedRuns ? ` · skip limit ${record.maxSkippedRuns}` : "";
     const sharing =
       record.resultVisibility === "team"
         ? ` · ${kleur.cyan("team-visible")}`
         : "";
     console.log(`${kleur.bold(record.name)}  ${kleur.gray(record.id)}`);
     console.log(
-      `  ${schedule} · ${record.runtimeMode}${mode}${delivery}${sharing} · ${status} · next ${next}`,
+      `  ${schedule} · ${record.runtimeMode}${mode}${agent}${delivery}${skips}${sharing} · ${status} · next ${next}`,
     );
     if (record.lastError) {
       console.log(`  ${kleur.red(record.lastError)}`);
@@ -422,6 +491,17 @@ export async function automationsCreate(options: AutomationsCreateOptions) {
     status: options.paused ? "paused" : "active",
   };
 
+  let agent: string | undefined;
+  if (options.agent !== undefined) {
+    if (mode !== "prompt" || options.resultVisibility === "team") {
+      throw new Error("--agent requires a private prompt automation.");
+    }
+    agent = normalizeAgentHandle(options.agent);
+    if (!agent) throw new Error("--agent must be a single agent handle such as @octo.");
+    body.metadata = { agentSelection: { active: [agent] } };
+  }
+  applySkipLimit(body, options.maxSkippedRuns);
+
   if (scheduleKind === "once") {
     const runAt = options.runAt?.trim();
     if (!runAt) {
@@ -447,6 +527,7 @@ export async function automationsCreate(options: AutomationsCreateOptions) {
     body,
   });
 
+  checkSavedOptions(payload, body, agent);
   if (options.json) {
     console.log(JSON.stringify(payload, null, 2));
     return;
@@ -467,7 +548,7 @@ const UPDATE_FIELD_FLAGS =
   "--name, --prompt, --prompt-file, --schedule-kind, --run-at, --interval-hours, --days, --time, " +
   "--timezone, --runtime-mode, --runtime-provider, --silent-when-nothing-to-report, " +
   "--no-silent-when-nothing-to-report, --share-results, --no-share-results, " +
-  "--result-visibility";
+  "--result-visibility, --max-skipped-runs";
 
 function readUpdatePrompt(
   options: Pick<AutomationsUpdateOptions, "prompt" | "promptFile">,
@@ -588,6 +669,7 @@ function buildAutomationUpdateBody(
     body.resultVisibility = options.resultVisibility;
   }
 
+  applySkipLimit(body, options.maxSkippedRuns);
   return body;
 }
 
@@ -610,6 +692,7 @@ export async function automationsUpdate(options: AutomationsUpdateOptions) {
     body,
   });
 
+  checkSavedOptions(payload, body);
   if (options.json) {
     console.log(JSON.stringify(payload, null, 2));
     return;

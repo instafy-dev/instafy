@@ -62,7 +62,7 @@ export const controllerClient = {
       notFound: false, unauthorized: false, forbidden: false,
     }),
   },
-  agents: { list: async () => ({ success: true, agents: [] }) },
+  agents: { list: async () => ({ success: true, agents: [{ handle: "octo" }] }) },
 };
 export async function stopConversationJobs(conversationId: string, jobIds: readonly string[]) {
   window.dispatchEvent(new CustomEvent("review:stop", { detail: { conversationId, jobIds } }));
